@@ -2,7 +2,7 @@
 
 Build Android APKs and inspect the game data of **Tomotoru** (*Hello Kitty Happy Life*) by CyberStep. The APK builder downloads and verifies the original game APK, then creates original, offline, or server-connected builds. Asset tools extract and repack SakanaGL SXR archives; Squirrel tools parse, encode, decompile, and index game scripts and configuration metadata.
 
-[Download game APKs][apk-releases] · [Browse preserved game files][game] · [Technical wiki][wiki]
+[Download game APKs][apk-releases] · [Browse preserved game files][game] · [Debugging notes](docs/debug-assets.md)
 
 For ready-to-install APKs, use [Tomotoru Builds][apk-releases]. The **Offline APK** has a server built into the app, needs no Internet or separate server, and saves progress on your device. The **official Online APK** connects over the Internet to the server run by this project's maintainer. That server must be available to play, and it stores your progress.
 
@@ -153,7 +153,6 @@ The initial tools import came from [game v0.3.0][pre-split], where the original 
 [builds]: https://github.com/bringbacktomotoru/builds
 [apk-releases]: https://github.com/bringbacktomotoru/builds/releases
 [base-release]: https://github.com/bringbacktomotoru/builds/releases/tag/v0.0.1
-[wiki]: https://github.com/bringbacktomotoru/tools/wiki
 [offline]: https://github.com/bringbacktomotoru/offline
 [server]: https://github.com/bringbacktomotoru/server
 [pre-split]: https://github.com/bringbacktomotoru/game/tree/v0.3.0

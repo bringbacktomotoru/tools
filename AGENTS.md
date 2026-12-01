@@ -15,17 +15,11 @@ distributable-release repository. Those live in sibling repositories
 (`game`, `server`, `offline`, `builds`). The Git repository is the `tools/` directory;
 the workspace parent is not a Git repository.
 
-## Read the wiki first
+## Read the docs first
 
-Before making changes, read the repository wiki for onboarding, architecture, file map,
-build flow, testing, and known limitations:
-
-**https://github.com/bringbacktomotoru/tools/wiki**
-
-Start with `Home`, `Architecture`, `Build-Pipeline`, `Testing-and-CI`, and
-`Contributing-and-Safety`. If the wiki has not been initialized yet, use `README.md`,
-`docs/debug-assets.md`, `ANDROID_DEVICE_SMOKE.md`, and the source docstrings as the
-fallback. The wiki is a guide; the code and tests are the source of truth.
+Before making changes, read `README.md`, `docs/debug-assets.md`,
+`ANDROID_DEVICE_SMOKE.md`, and the relevant source docstrings. The code and tests are
+the source of truth.
 
 ## Scope and boundaries
 
@@ -120,7 +114,7 @@ python -m pytest tests/test_sxr_and_patcher.py -v
   test/debug mode (runtime patches and telemetry) as applicable.
 - For submodule updates, test against the desired `offline` revision first, then update
   and commit only the submodule pointer in `tools`.
-- Update `README.md`, `docs/`, and the wiki when behavior or prerequisites change.
+- Update `README.md`, `docs/`, and `AGENTS.md` when behavior or prerequisites change.
 
 ## Environment variables
 
@@ -136,4 +130,4 @@ python -m pytest tests/test_sxr_and_patcher.py -v
 | `SIGNING_KS_PASS`, `SIGNING_KEY_PASS`, `SIGNING_KEY_ALIAS` | Signing credentials. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | Optional token for the base-APK download. |
 
-See the wiki for details, caveats, and version-specific limitations.
+See `docs/` and the source docstrings for details, caveats, and version-specific limitations.
