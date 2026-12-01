@@ -1,6 +1,6 @@
 # Tomotoru Tools
 
-Build Android APKs and inspect the game data of **Tomotoru** (*Hello Kitty Happy Life*) by CyberStep. This repository contains the APK builder, SakanaGL SXR archive tools, Squirrel bytecode tools, and their tests.
+Build Android APKs and inspect the game data of **Tomotoru** (*Hello Kitty Happy Life*) by CyberStep. The APK builder downloads and verifies the original game APK, then creates original, offline, or server-connected builds. Asset tools extract and repack SakanaGL SXR archives; Squirrel tools parse, encode, decompile, and index game scripts and configuration metadata.
 
 [Download game APKs][apk-releases] · [Browse preserved game files][game] · [Technical wiki][wiki]
 
@@ -8,24 +8,25 @@ For ready-to-install APKs, use [Tomotoru Builds][apk-releases]. The **Offline AP
 
 ## Quick start
 
-Use Python 3.10 or newer. For patched APKs, install `zipalign`, `apksigner`, and a JDK (CI uses JDK 17). Offline builds also need an Android platform JAR, `dalvik-exchange` or `dx`, and `smali` and `baksmali` on `PATH`. On Ubuntu 24.04:
+Use Python 3.10 or newer. Install a JDK (CI uses JDK 17). Patched APK builds need Android SDK build-tools (`zipalign` and `apksigner`); offline builds additionally need an Android platform JAR, `dalvik-exchange` or `dx`, and `smali` and `baksmali` on `PATH`. On Ubuntu 24.04:
 
 ```bash
 sudo apt-get install openjdk-17-jdk-headless zipalign apksigner smali \
     dalvik-exchange libandroid-23-java
 ```
 
-Clone this repository. The `tomoffline` submodule pins the [embedded Java server][offline] used by offline APKs and Java integration tests. If you only build `original` or online APKs, you can omit `--recurse-submodules`.
+Clone this repository. The `tomoffline` submodule pins the [embedded Java server][offline] used by offline APKs and Java integration tests.
 
 ```bash
-git clone --recurse-submodules https://github.com/bringbacktomotoru/tools.git
+git clone https://github.com/bringbacktomotoru/tools.git
 cd tools
+git submodule update --init --recursive
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
 ```
 
-For older checkouts or after pulling an updated pin, run `git submodule update --init -- tomoffline`.
+The recursive submodule command is also suitable for older checkouts or after pulling an updated pin.
 
 `tomoffline` is a submodule pinned to an exact commit, so the tools build uses that revision reproducibly; it does not automatically follow the latest offline-server commit. To test offline-server changes before pinning them, check out the `offline` repository separately and temporarily point the local submodule worktree at the desired revision (or use a local branch). Once verified, update the submodule pointer in this repository and commit that pointer. Do not commit generated changes inside the submodule as tools changes.
 
@@ -72,6 +73,8 @@ tomotoru-build --mode online-test
 | `online-test` | Builds a test APK with debug telemetry. It defaults to `http://127.0.0.1:18880` for local testing. |
 
 All four patched modes include the runtime compatibility and dual-stack DNS fixes. They use temporary debug signing keys by default. To install updates over a previous patched build, sign both with the same keystore (`--keystore`, `SIGNING_KS_PASS`, `SIGNING_KEY_PASS`, `SIGNING_KEY_ALIAS`).
+
+CC0 replacement artwork and audio are opt-in diagnostics for `offline-test` and `online-test`; normal builds are unchanged. See [the CC0 asset notes](docs/debug-assets.md) for options, provenance, and verification details.
 
 The runtime fixes guard missing furniture scripts in dialogue scenes: if the
 script resource is absent, the builder preserves the scene instead of calling
@@ -150,7 +153,7 @@ The initial tools import came from [game v0.3.0][pre-split], where the original 
 [builds]: https://github.com/bringbacktomotoru/builds
 [apk-releases]: https://github.com/bringbacktomotoru/builds/releases
 [base-release]: https://github.com/bringbacktomotoru/builds/releases/tag/v0.0.1
-[wiki]: https://github.com/bringbacktomotoru/game/wiki
+[wiki]: https://github.com/bringbacktomotoru/tools/wiki
 [offline]: https://github.com/bringbacktomotoru/offline
 [server]: https://github.com/bringbacktomotoru/server
 [pre-split]: https://github.com/bringbacktomotoru/game/tree/v0.3.0
