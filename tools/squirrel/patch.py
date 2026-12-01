@@ -1,11 +1,11 @@
-"""Debug & runtime workaround Squirrel (.sk) patches for Tomotoru Offline (--debug mode).
+"""Runtime workarounds and test-only diagnostics for Tomotoru Squirrel (.sk) files.
 
-These patches are intentionally separated from URL patching in patch_apk.py so that
-Normal mode produces a pure URL + pkg.json patch with zero Squirrel logic changes, while
---debug mode injects runtime fallbacks, crash workarounds, and live /app_kitty/report telemetry:
+Runtime compatibility fixes apply to normal and test builds. Test builds additionally
+enable selected /app_kitty/report telemetry:
 
   - 114.sk         : Live stack-trace reporting in UserData.load() and changeSceneBody()
   - 129.sk         : Live stack-trace reporting in TitleScene._pressedStart()
+  - 130.sk         : Guard a missing furniture script in dialogue scenes
   - 158.sk         : SoundManagerKitty fallback to /music/BGM01.ogg for missing CDN BGM
   - 194.sk         : Disable AR (ENABLE_AR <- false) to avoid libsksmartar.so segfault on Android 12+
   - 267.sk         : Guard StageObject.setEffectScript(null) against missing effect resources
@@ -286,6 +286,27 @@ def patch_sentence_processor_cleanup(sk_bytes: bytes) -> tuple[bytes, int]:
     return encode_sk(src.replace(target, repl, 1)), 1
 
 
+def patch_missing_furniture_script(sk_bytes: bytes) -> tuple[bytes, int]:
+    """Guard the talk-scene furniture builder like the normal furniture builder."""
+    if sk_bytes[:2] != b"\xfa\xfa":
+        return sk_bytes, 0
+    src = _decompile_sk_bytes(sk_bytes)
+    target = (
+        '      body.setScript(::getResource("/res/furniture" <+ furniture_setting.script));\n'
+        '      body.startScript("start");'
+    )
+    replacement = (
+        '      local _res = ::getResource("/res/furniture" <+ furniture_setting.script);\n'
+        "      if (_res) {\n"
+        "        body.setScript(_res);\n"
+        '        body.startScript("start");\n'
+        "      }"
+    )
+    if target not in src:
+        return sk_bytes, 0
+    return encode_sk(src.replace(target, replacement, 1)), 1
+
+
 def patch_homeui_eventstopper(sk_bytes: bytes) -> tuple[bytes, int]:
     """Patch 384.sk (HomeUI.movePanel) so setEventStopper(false) is always reached.
 
@@ -442,6 +463,10 @@ def apply_debug_patch(
         patched, count = patch_debug_hooks(entity_name, sk_bytes)
         if count > 0:
             return patched, f"Injected {count} live error hook(s) into {entity_name}.sk"
+    elif entity_name == "130":
+        patched, count = patch_missing_furniture_script(sk_bytes)
+        if count > 0:
+            return patched, "Guarded missing furniture scripts in talk scenes (130.sk)"
     elif entity_name == "158":
         patched, count = patch_missing_bgm_fallback(sk_bytes)
         if count > 0:

@@ -73,6 +73,10 @@ tomotoru-build --mode online-test
 
 All four patched modes include the runtime compatibility and dual-stack DNS fixes. They use temporary debug signing keys by default. To install updates over a previous patched build, sign both with the same keystore (`--keystore`, `SIGNING_KS_PASS`, `SIGNING_KEY_PASS`, `SIGNING_KEY_ALIAS`).
 
+The runtime fixes guard missing furniture scripts in dialogue scenes: if the
+script resource is absent, the builder preserves the scene instead of calling
+`setScript(null)`. This does not restore the missing script or model.
+
 `python -m tools.build.build_apk` and `python -m tools.assets.fetch_base` are equivalent to `tomotoru-build` and `tomotoru-fetch-base`.
 
 ### Run tomoserver locally
@@ -88,7 +92,7 @@ node scripts/sync-assets.mjs ../tools/.cache/sxr
 PORT=18880 SESSION_SECRET="$(openssl rand -hex 32)" npm start
 ```
 
-In another terminal, run `adb reverse tcp:18880 tcp:18880` to let the app on a connected Android device reach that server. For LAN testing instead, build with `--url http://<computer-lan-ip>:18880` and start the server with `HOST=0.0.0.0`. To serve patched bundles from a custom APK, sync its extracted `assets/sxr` directory and serve the matching `pkg.json`.
+In another terminal, run `adb reverse tcp:18880 tcp:18880` to let the app on a connected Android device reach that server. For LAN testing instead, build with `--url http://<computer-lan-ip>:18880` and start the server with `HOST=0.0.0.0`. The default manifest and assets are for the original APK; for a patched APK, follow the server README's `prepare-apk-assets.py` instructions and serve its matching `pkg.json` and bundles. Otherwise the client can download original files over patched ones.
 
 ## Inspect the game assets
 

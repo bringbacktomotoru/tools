@@ -11,6 +11,7 @@ from tools.assets.sxr_extract import decode_trailer, decrypt_entity, extract_sxr
 from tools.assets.sxr_pack import decompress_data, repack_sxr
 from tools.build.build_apk import patch_sakana_proj, patch_sk_strings, patch_sxr_bundle
 from tools.squirrel.patch import apply_debug_patch
+from tools.squirrel.sk_encoder import encode_sk
 from tools.squirrel.sk_decompiler import Decompiler
 from tools.squirrel.sk_parser import parse_func_data, parse_header
 
@@ -318,3 +319,38 @@ def test_apply_debug_patch_ignores_unknown_and_non_sk():
     assert apply_debug_patch("158", raw) == (raw, None)
     fake_sk = b"\xfa\xfa\x00\x00\x00\x00\x00\x00"
     assert apply_debug_patch("999", fake_sk) == (fake_sk, None)
+
+
+@pytest.mark.parametrize("include_telemetry", [False, True])
+def test_talk_furniture_missing_script_is_guarded(include_telemetry):
+    source = """class ViewFactory {
+  static function buildFurnitureModelByID(obj, id) {
+    local furniture_setting = ::gamesetting.furniture_settings[id];
+    local body = obj.sk3d;
+    if (furniture_setting.script && furniture_setting.script != "") {
+      body.setScript(::getResource("/res/furniture" <+ furniture_setting.script));
+      body.startScript("start");
+    }
+  }
+}
+"""
+    original = encode_sk(source)
+    patched, description = apply_debug_patch("130", original, include_telemetry)
+    decoded = _decompile_sk(patched)
+    assert description
+    assert 'local _res = ::getResource("/res/furniture" <+ furniture_setting.script);' in decoded
+    assert "if (_res) {" in decoded
+    assert "body.setScript(_res);" in decoded
+    assert 'body.startScript("start");' in decoded
+    assert apply_debug_patch("130", patched, include_telemetry) == (patched, None)
+
+
+def test_runtime_patches_match_real_client_entities():
+    bundle = SXR_DIR / "1-011b.sxr"
+    if not bundle.exists():
+        pytest.skip(".cache/sxr/1-011b.sxr not present")
+    furniture = _read_sxr_entity(bundle, "130")
+    for telemetry in (False, True):
+        patched, description = apply_debug_patch("130", furniture, telemetry)
+        assert description and patched != furniture
+        assert "body.setScript(_res);" in _decompile_sk(patched)
