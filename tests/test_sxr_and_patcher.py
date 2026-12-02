@@ -354,3 +354,95 @@ def test_runtime_patches_match_real_client_entities():
         patched, description = apply_debug_patch("130", furniture, telemetry)
         assert description and patched != furniture
         assert "body.setScript(_res);" in _decompile_sk(patched)
+
+
+def test_furniture_balloon_diagnostic_real_entity_288_is_test_only_and_idempotent():
+    bundle = SXR_DIR / "1-011b.sxr"
+    if not bundle.exists():
+        pytest.skip(".cache/sxr/1-011b.sxr not present")
+
+    original = _read_sxr_entity(bundle, "288")
+    source = _decompile_sk(original)
+    assert "class CharaAppealLayer {" in source
+    assert "function addNewBalloon(model, type, param = null)" in source
+    assert "BALLOON_TYPE_SELECT_FURNTIURE = 5;" in source
+    assert "BALLOON_TYPE_APPROACH_FURNITURE = 7;" in source
+
+    # A normal build (include_telemetry=False) must leave this entity byte-for-byte intact.
+    assert apply_debug_patch("288", original, include_telemetry=False) == (original, None)
+
+    patched, description = apply_debug_patch("288", original, include_telemetry=True)
+    assert description == "Logged furniture appeal-balloon types in test build (288.sk)"
+    decoded = _decompile_sk(patched)
+    diagnostic = (
+        "if (type == BALLOON_TYPE_SELECT_FURNTIURE || "
+        "type == BALLOON_TYPE_APPROACH_FURNITURE)"
+    )
+    assert decoded.count(diagnostic) == 1
+    assert 'printf("CHARA_BALLOON_TYPE: %d\\n", type);' in decoded
+    assert "addNewBalloon(model, BALLOON_TYPE_SELECT_FURNTIURE)" in decoded
+    assert "addNewBalloon(model, BALLOON_TYPE_APPROACH_FURNITURE)" in decoded
+    # The injected change is confined to addNewBalloon: no touch or progression code changes.
+    assert "function mouseevent(e)" in decoded
+    assert "if (this.tap_lock) return;" in decoded
+    assert "e.consume();" in decoded
+    assert "function actionevent_tap(e)" in decoded
+    assert "this.furniture_data.getProductData().addTapped();" in decoded
+    assert "this.production_manager.updateSendPoolTapTime();" in decoded
+    assert apply_debug_patch("288", patched, include_telemetry=True) == (patched, None)
+
+
+def test_tutorial_furniture_diagnostic_real_entity_383_is_atomic_test_only_and_idempotent():
+    bundle = SXR_DIR / "1-011b.sxr"
+    if not bundle.exists():
+        pytest.skip(".cache/sxr/1-011b.sxr not present")
+
+    original = _read_sxr_entity(bundle, "383")
+    source = _decompile_sk(original)
+    function_start = source.index("  function tutorialUseFurniture(setting) {")
+    next_function = source.find("\n  function ", function_start + 1)
+    function_end = next_function if next_function >= 0 else len(source)
+    function_source = source[function_start:function_end]
+    assert function_source.count("    local _bl;\n    while (!_bl) {") == 1
+    assert function_source.count("    }\n    _scene.setLockTapChara(true);") == 1
+    assert function_source.count("    while (!_cm.isStateApproachFurniture()) {") == 1
+    assert function_source.count("    }\n\n    _tl.focusOut();") == 1
+
+    assert apply_debug_patch("383", original, include_telemetry=False) == (original, None)
+
+    patched, description = apply_debug_patch("383", original, include_telemetry=True)
+    assert description == "Logged tutorial furniture wait transitions in test build (383.sk)"
+    decoded = _decompile_sk(patched)
+    messages = (
+        '[tomotoru-tutorial] furniture balloon wait',
+        '[tomotoru-tutorial] furniture balloon ready',
+        '[tomotoru-tutorial] furniture approach wait',
+        '[tomotoru-tutorial] furniture approach ready',
+    )
+    positions = [decoded.index(message) for message in messages]
+    assert positions == sorted(positions)
+    assert all(decoded.count(message) == 1 for message in messages)
+
+    patched_start = decoded.index("  function tutorialUseFurniture(setting) {")
+    patched_next_function = decoded.find("\n  function ", patched_start + 1)
+    patched_end = patched_next_function if patched_next_function >= 0 else len(decoded)
+    patched_function = decoded[patched_start:patched_end]
+    assert all(patched_function.count(message) == 1 for message in messages)
+    balloon_wait = patched_function.index(messages[0])
+    balloon_loop = patched_function.index("while (!_bl) {")
+    balloon_ready = patched_function.index(messages[1])
+    lock_after_balloon = patched_function.index("_scene.setLockTapChara(true);", balloon_ready)
+    approach_wait = patched_function.index(messages[2])
+    approach_loop = patched_function.index("while (!_cm.isStateApproachFurniture()) {")
+    approach_ready = patched_function.index(messages[3])
+    focus_out = patched_function.index("_tl.focusOut();")
+    assert balloon_wait < balloon_loop < balloon_ready < lock_after_balloon
+    assert approach_wait < approach_loop < approach_ready < focus_out
+    assert 'printf("[tomotoru-tutorial] furniture balloon wait\\n");' in patched_function
+    assert 'printf("[tomotoru-tutorial] furniture balloon ready\\n");' in patched_function
+    assert 'printf("[tomotoru-tutorial] furniture approach wait\\n");' in patched_function
+    assert 'printf("[tomotoru-tutorial] furniture approach ready\\n");' in patched_function
+    assert "sleep(1000);" in patched_function
+    assert "_scene.setLockTapChara(true);" in patched_function
+    assert "_tl.focusOut();" in patched_function
+    assert apply_debug_patch("383", patched, include_telemetry=True) == (patched, None)

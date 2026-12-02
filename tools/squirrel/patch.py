@@ -6,6 +6,8 @@ enable selected /app_kitty/report telemetry:
   - 114.sk         : Live stack-trace reporting in UserData.load() and changeSceneBody()
   - 129.sk         : Live stack-trace reporting in TitleScene._pressedStart()
   - 130.sk         : Guard a missing furniture script in dialogue scenes
+  - 288.sk         : Test-only logging of furniture appeal-balloon types at creation
+  - 383.sk         : Test-only tutorial furniture-balloon wait diagnostics
   - 158.sk         : SoundManagerKitty fallback to /music/BGM01.ogg for missing CDN BGM
   - 194.sk         : Disable AR (ENABLE_AR <- false) to avoid libsksmartar.so segfault on Android 12+
   - 267.sk         : Guard StageObject.setEffectScript(null) against missing effect resources
@@ -307,6 +309,74 @@ def patch_missing_furniture_script(sk_bytes: bytes) -> tuple[bytes, int]:
     return encode_sk(src.replace(target, replacement, 1)), 1
 
 
+def patch_furniture_balloon_diagnostic(sk_bytes: bytes) -> tuple[bytes, int]:
+    """Log confirmed furniture appeal-balloon types at creation in test builds only."""
+    if sk_bytes[:2] != b"\xfa\xfa":
+        return sk_bytes, 0
+
+    src = _decompile_sk_bytes(sk_bytes)
+    target = "  function addNewBalloon(model, type, param = null) {\n    local bl;"
+    replacement = (
+        "  function addNewBalloon(model, type, param = null) {\n"
+        "    if (type == BALLOON_TYPE_SELECT_FURNTIURE || type == BALLOON_TYPE_APPROACH_FURNITURE) {\n"
+        '      printf("CHARA_BALLOON_TYPE: %d\\n", type);\n'
+        "    }\n"
+        "    local bl;"
+    )
+    if target not in src:
+        return sk_bytes, 0
+
+    return encode_sk(src.replace(target, replacement, 1)), 1
+
+
+def patch_tutorial_furniture_diagnostic(sk_bytes: bytes) -> tuple[bytes, int]:
+    """Add test-only logs around the two waits in tutorialUseFurniture (383.sk)."""
+    if sk_bytes[:2] != b"\xfa\xfa":
+        return sk_bytes, 0
+
+    src = _decompile_sk_bytes(sk_bytes)
+    function_start = src.find("  function tutorialUseFurniture(setting) {")
+    if function_start < 0:
+        return sk_bytes, 0
+    next_function = src.find("\n  function ", function_start + 1)
+    function_end = next_function if next_function >= 0 else len(src)
+    function_src = src[function_start:function_end]
+
+    anchors = (
+        (
+            "    local _bl;\n    while (!_bl) {",
+            '    local _bl;\n    printf("[tomotoru-tutorial] furniture balloon wait\\n");\n'
+            "    while (!_bl) {",
+        ),
+        (
+            "    }\n    _scene.setLockTapChara(true);",
+            '    }\n    printf("[tomotoru-tutorial] furniture balloon ready\\n");\n'
+            "    _scene.setLockTapChara(true);",
+        ),
+        (
+            "    while (!_cm.isStateApproachFurniture()) {",
+            '    printf("[tomotoru-tutorial] furniture approach wait\\n");\n'
+            "    while (!_cm.isStateApproachFurniture()) {",
+        ),
+        (
+            "    }\n\n    _tl.focusOut();",
+            '    }\n    printf("[tomotoru-tutorial] furniture approach ready\\n");\n\n'
+            "    _tl.focusOut();",
+        ),
+    )
+    if any(function_src.count(anchor) != 1 for anchor, _ in anchors):
+        return sk_bytes, 0
+
+    patched_function = function_src
+    for anchor, replacement in anchors:
+        patched_function = patched_function.replace(anchor, replacement, 1)
+    if patched_function == function_src:
+        return sk_bytes, 0
+
+    patched_src = src[:function_start] + patched_function + src[function_end:]
+    return encode_sk(patched_src), 1
+
+
 def patch_homeui_eventstopper(sk_bytes: bytes) -> tuple[bytes, int]:
     """Patch 384.sk (HomeUI.movePanel) so setEventStopper(false) is always reached.
 
@@ -467,6 +537,14 @@ def apply_debug_patch(
         patched, count = patch_missing_furniture_script(sk_bytes)
         if count > 0:
             return patched, "Guarded missing furniture scripts in talk scenes (130.sk)"
+    elif entity_name == "288" and include_telemetry:
+        patched, count = patch_furniture_balloon_diagnostic(sk_bytes)
+        if count > 0:
+            return patched, "Logged furniture appeal-balloon types in test build (288.sk)"
+    elif entity_name == "383" and include_telemetry:
+        patched, count = patch_tutorial_furniture_diagnostic(sk_bytes)
+        if count > 0:
+            return patched, "Logged tutorial furniture wait transitions in test build (383.sk)"
     elif entity_name == "158":
         patched, count = patch_missing_bgm_fallback(sk_bytes)
         if count > 0:

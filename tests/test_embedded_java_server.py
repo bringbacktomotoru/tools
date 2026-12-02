@@ -231,9 +231,10 @@ def _consume_userdata_array(datas: list):
     _unlocked = [get() for _ in range(get())]
 
     # RoomEditData and room_layout
+    parsed["room_layouts"] = {}
     for _ in range(get()):
-        _uid, _room_id, flen = get(), get(), get()
-        assert flen == 0
+        room_uid, _room_id, flen = get(), get(), get()
+        parsed["room_layouts"][room_uid] = [[get() for _ in range(5)] for _ in range(flen)]
         _panel_mission_id, _room_gmoney = get(), get()
     for _ in range(get()):
         _row = [get() for _ in range(get())]
@@ -303,7 +304,7 @@ def test_embedded_java_server_full_gameplay_and_restart_persistence(compiled_jav
         # 2. Mutate profile, costume, furniture, gacha, tutorial, tap
         assert srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 400, "params": {"name": "OfflineKitty", "sex": 1}})["ret"] == 1
         assert srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 1100, "params": 0})["costume_id"] == 109001
-        buy = srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 1302, "params": {"furniture_id": 2001}})
+        buy = srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 1302, "params": [1, 0, 1.25, 0, 2.5, 90]})
         assert buy["ret"] == 1 and buy["buy_uid"] >= 100
         gacha = srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 3100, "params": {}})
         assert gacha["ret"] == 1 and len(json.loads(gacha["reward0"])) == 6
@@ -354,8 +355,9 @@ def test_embedded_java_server_full_gameplay_and_restart_persistence(compiled_jav
         ud2 = _consume_userdata_array(auth2["userdata"])
         assert ud2["name"] == "OfflineKitty"
         assert ud2["sex"] == 1
-        assert ud2["gmoney"] == 5020
-        assert any(f["furniture_id"] == 2001 for f in ud2["furnitures"])
+        assert ud2["gmoney"] == 4870
+        assert any(f["furniture_id"] == 10806 and f["uid"] == buy["buy_uid"] for f in ud2["furnitures"])
+        assert [buy["buy_uid"], 1.25, 0, 2.5, 90] in ud2["room_layouts"][1]
         assert ud2["end_tutorial_ids"] == [1, 2]
     finally:
         srv2.stop()
