@@ -23,8 +23,10 @@ from pathlib import Path
 from tools.android.embed_server import inject_embedded_server_into_dex
 from tools.android.sign_apk import align_and_sign_apk
 from tools.assets.fetch_base import DEFAULT_APK_PATH, ensure_base_apk
-from tools.assets.sxr_pack import patch_sxr
+from tools.assets.sxr_pack import append_entities_to_sxr, patch_sxr, register_pkg_entries
 from tools.squirrel.patch import apply_debug_patch
+
+CURATED_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets" / "curated"
 
 DEFAULT_OFFLINE_PORT = 18080
 DEFAULT_ONLINE_TEST_URL = "http://127.0.0.1:18880"
@@ -109,6 +111,18 @@ def patch_sakana_proj(raw_bytes: bytes, server_url: str) -> tuple[bytes, int]:
     return text.encode("utf-8"), count
 
 
+def load_curated_entities(curated_dir: Path = CURATED_ASSETS_DIR) -> list[tuple[str, bytes]]:
+    """Load pre-generated curated PNGs using stdlib only (no Pillow required at build time)."""
+    if not curated_dir.is_dir():
+        return []
+    entities: list[tuple[str, bytes]] = []
+    for png_path in sorted(curated_dir.rglob("*.png")):
+        if png_path.is_file():
+            vpath = "/project/" + png_path.relative_to(curated_dir).as_posix()
+            entities.append((vpath, png_path.read_bytes()))
+    return entities
+
+
 def patch_sxr_bundle(
     sxr_path: Path,
     server_url: str,
@@ -119,6 +133,7 @@ def patch_sxr_bundle(
     debug_audio_entity: str = "1",
     debug_png: bytes | None = None,
     debug_png_entity: str = "92",
+    extra_pkg_entries: dict[str, int] | None = None,
 ) -> int:
     """Patch URL-bearing entities (and internal pkg.json in main.sxr) inside an SXR bundle."""
     base = server_url.rstrip("/")
@@ -163,16 +178,26 @@ def patch_sxr_bundle(
                 url_patches += n
                 return patched
 
-        if name == "pkg.json" and updated_sxr_meta:
+        if name == "pkg.json" and (updated_sxr_meta or extra_pkg_entries):
             pkg = json.loads(data.decode("utf-8"))
             changed = False
-            for item in pkg.get("sxrlist", []):
-                fname = f"{item['sxrname']}-0{item['version']:x}.sxr"
-                if fname in updated_sxr_meta:
-                    new_size, new_md5 = updated_sxr_meta[fname]
-                    item["size"] = new_size
-                    item["md5"] = new_md5
-                    changed = True
+            if updated_sxr_meta:
+                for item in pkg.get("sxrlist", []):
+                    fname = f"{item['sxrname']}-0{item['version']:x}.sxr"
+                    if fname in updated_sxr_meta:
+                        new_size, new_md5 = updated_sxr_meta[fname]
+                        item["size"] = new_size
+                        item["md5"] = new_md5
+                        changed = True
+            if extra_pkg_entries:
+                sxr_idx = next(
+                    (i for i, item in enumerate(pkg.get("sxrlist", [])) if item.get("sxrname") == "5"),
+                    3,
+                )
+                register_pkg_entries(
+                    pkg, [(vpath, sxr_idx, eid) for vpath, eid in extra_pkg_entries.items()]
+                )
+                changed = True
             if changed:
                 return json.dumps(pkg, separators=(",", ":")).encode("utf-8")
 
@@ -298,7 +323,12 @@ def build_apk(
 
     try:
         print(f"\n[1/4] Extracting SXR assets from {base_apk.name}...")
-        target_bundles = {"assets/sxr/1-011b.sxr", "assets/sxr/main.sxr", "assets/sxr/0-0111.sxr"}
+        target_bundles = {
+            "assets/sxr/1-011b.sxr",
+            "assets/sxr/5-0109.sxr",
+            "assets/sxr/main.sxr",
+            "assets/sxr/0-0111.sxr",
+        }
         debug_audio = None
         debug_png = None
         if debug_png_path is not None:
@@ -327,6 +357,9 @@ def build_apk(
         updated_meta: dict[str, tuple[int, str]] = {}
         total_patches = 0
 
+        curated_entities = load_curated_entities()
+        extra_pkg_entries: dict[str, int] = {}
+
         ordered_members = sorted(
             (m for m in extracted_map if m.endswith(".sxr")),
             key=lambda m: (1 if m.endswith("/main.sxr") else 0, m),
@@ -334,6 +367,11 @@ def build_apk(
         for member in ordered_members:
             local_path = extracted_map[member]
             is_main = member.endswith("/main.sxr")
+            injected_curated = False
+            if local_path.name == "5-0109.sxr" and curated_entities:
+                extra_pkg_entries = append_entities_to_sxr(local_path, curated_entities)
+                injected_curated = True
+                print(f"  Injected {len(extra_pkg_entries)} curated PNG(s) into {local_path.name}")
             n = patch_sxr_bundle(
                 local_path,
                 server_url,
@@ -344,9 +382,11 @@ def build_apk(
                 debug_audio_entity=debug_audio_entity,
                 debug_png=debug_png if local_path.stem == debug_png_bundle else None,
                 debug_png_entity=debug_png_entity,
+                extra_pkg_entries=extra_pkg_entries if (is_main and extra_pkg_entries) else None,
             )
             if (
                 n > 0
+                or injected_curated
                 or (debug_audio is not None and local_path.name == "b-010c.sxr")
                 or (debug_png is not None and local_path.stem == debug_png_bundle)
             ):

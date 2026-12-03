@@ -27,6 +27,9 @@ tomotoru-fetch-base = "tools.assets.fetch_base:main"
 [tool.setuptools.packages.find]
 include = ["tools*"]
 
+[tool.setuptools.package-data]
+tools = ["assets/curated/**/*.png"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

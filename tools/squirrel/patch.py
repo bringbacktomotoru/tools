@@ -5,15 +5,15 @@ enable selected /app_kitty/report telemetry:
 
   - 114.sk         : Live stack-trace reporting in UserData.load() and changeSceneBody()
   - 129.sk         : Live stack-trace reporting in TitleScene._pressedStart()
-  - 130.sk         : Guard a missing furniture script in dialogue scenes
+  - 130.sk         : Guard missing furniture/delivery scripts, hide missing hands, and skip missing shadows
   - 288.sk         : Test-only logging of furniture appeal-balloon types at creation
   - 383.sk         : Test-only tutorial furniture-balloon wait diagnostics
-  - 158.sk         : SoundManagerKitty fallback to /music/BGM01.ogg for missing CDN BGM
+  - 158.sk         : SoundManagerKitty alternating BGM01/BGM02 fallback and character voice fallback
   - 194.sk         : Disable AR (ENABLE_AR <- false) to avoid libsksmartar.so segfault on Android 12+
   - 267.sk         : Guard StageObject.setEffectScript(null) against missing effect resources
-  - 270.sk         : Fallback for missing CDN /image/icon/* (.png/.jpg) textures and sprites
+  - 270.sk         : Smart category/character fallbacks for missing CDN /image/icon/* and /dl/* assets
   - 384.sk         : Fix HomeUI.movePanel early-return + try/catch MOVEPANEL_ERR + guaranteed setEventStopper(false)
-  - SK3DObject.sk  : Fallback for missing CDN .pm 3D models (flower.pm for /furniture/, kitty_face.pm otherwise)
+  - SK3DObject.sk  : Smart character-face, furniture-prop, and shadow fallbacks for missing CDN .pm models
 """
 
 from __future__ import annotations
@@ -95,20 +95,55 @@ def patch_debug_hooks(entity_name: str, sk_bytes: bytes) -> tuple[bytes, int]:
 
 
 def patch_missing_bgm_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
-    """Patch 158.sk (SoundManagerKitty) so missing CDN /music/*.ogg files fall back to BGM01.ogg."""
+    """Patch 158.sk (SoundManagerKitty) for missing BGM (alternating BGM01/BGM02) and voice fallbacks."""
     if sk_bytes[:2] != b"\xfa\xfa":
         return sk_bytes, 0
 
     src = _decompile_sk_bytes(sk_bytes)
-    target = '    local r = ::getResource("/music/" <+ name);'
-    repl = (
+    patches = 0
+
+    target_bgm = '    local r = ::getResource("/music/" <+ name);'
+    repl_bgm = (
         '    local r = ::getResource("/music/" <+ name);\n'
-        '    if (!r) r = ::getResource("/music/BGM01.ogg");'
+        "    if (!r) {\n"
+        '      local _bgm_fb = "/music/BGM01.ogg";\n'
+        '      local _dot = name.indexOf(".ogg");\n'
+        '      if (_dot > 0 && "02468".indexOf(name.slice(_dot - 1, _dot)) >= 0) {\n'
+        '        _bgm_fb = "/music/BGM02.ogg";\n'
+        "      }\n"
+        "      r = ::getResource(_bgm_fb);\n"
+        "    }"
     )
-    if target not in src:
+    if "_bgm_fb" not in src and target_bgm in src:
+        src = src.replace(target_bgm, repl_bgm, 1)
+        patches += 1
+
+    target_voice = "    if (!wav) {\n      return null;\n    }"
+    repl_voice = (
+        '    if (!wav && name && name.indexOf("voice/") >= 0) {\n'
+        '      local _vfb = "/snd/voice/kitty/KT01.wav";\n'
+        '      if (name.indexOf("voice/mymelo/") >= 0) _vfb = "/snd/voice/mymelo/MM01.wav";\n'
+        '      else if (name.indexOf("voice/purin/") >= 0) _vfb = "/snd/voice/purin/PN01.wav";\n'
+        '      else if (name.indexOf("voice/cinnamon/") >= 0) _vfb = "/snd/voice/cinnamon/CN01.wav";\n'
+        '      else if (name.indexOf("voice/keroppi/") >= 0) _vfb = "/snd/voice/keroppi/KR01.wav";\n'
+        "      local _vr = ::getResource(_vfb);\n"
+        "      if (_vr) {\n"
+        "        wav = _vr.getContent();\n"
+        "        _vr.flush();\n"
+        "      }\n"
+        "    }\n"
+        "    if (!wav) {\n"
+        "      return null;\n"
+        "    }"
+    )
+    if 'name.indexOf("voice/")' not in src and target_voice in src:
+        src = src.replace(target_voice, repl_voice, 1)
+        patches += 1
+
+    if patches == 0:
         return sk_bytes, 0
 
-    return encode_sk(src.replace(target, repl, 1)), 1
+    return encode_sk(src), patches
 
 
 def patch_load_arutils_addon(sk_bytes: bytes) -> tuple[bytes, int]:
@@ -184,16 +219,137 @@ def patch_stageobject_null_effect(sk_bytes: bytes) -> tuple[bytes, int]:
 
 
 def patch_missing_icon_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
-    """Patch 270.sk (getTexture/getSprite) so missing CDN /image/icon/* assets fall back safely.
-
-    Standalone APK v1.0.4 bundles 8 core SXR packages (0,1,5,6,7,9,a,b) and omits the
-    CDN-only 2D icon packs (2,3,4,8) under /image/icon/*. Without a fallback, callers like
-    MenuButtonSetting.getIconSprite() crash dereferencing null.blend.
-    """
+    """Patch 270.sk (getTexture/getSprite) so missing CDN images route to matching curated assets."""
     if sk_bytes[:2] != b"\xfa\xfa":
         return sk_bytes, 0
 
     src = _decompile_sk_bytes(sk_bytes)
+    if "_resolveFallbackImage" in src:
+        return sk_bytes, 0
+
+    helper = (
+        "function _resolveFallbackImage(p) {\n"
+        '  if (!(p.endsWith(".png") || p.endsWith(".jpg"))) return null;\n'
+        "  local _fb = null;\n"
+        '  if (p.indexOf("/image/icon/costume/") >= 0) {\n'
+        '    local _sl = p.indexOf("/costume/");\n'
+        '    local _dot = p.indexOf(".", _sl);\n'
+        "    if (_sl >= 0 && _dot > _sl + 9) {\n"
+        "      try {\n"
+        "        local _cid = int(p.slice(_sl + 9, _dot)) % 1000;\n"
+        "        local _cmap = {\n"
+        '          [1] = "kitty",\n'
+        '          [2] = "mymelo",\n'
+        '          [3] = "lala",\n'
+        '          [4] = "mell",\n'
+        '          [7] = "ribon",\n'
+        '          [101] = "purin",\n'
+        '          [102] = "cinnamon",\n'
+        '          [103] = "kiki",\n'
+        '          [104] = "pocha",\n'
+        '          [105] = "keroppi",\n'
+        '          [107] = "mello"\n'
+        "        };\n"
+        "        if (_cid in _cmap) {\n"
+        '          _fb = "/image/icon/character/ss_chara_icon/icon_" + _cmap[_cid] + ".png";\n'
+        "        }\n"
+        "      } catch (_e1) {}\n"
+        "    }\n"
+        '    if (!_fb) _fb = "/image/icon/character/ss_chara_icon/default_icon.png";\n'
+        '  } else if (p.indexOf("/image/icon/furniture/") >= 0) {\n'
+        '    local _cat = "default";\n'
+        '    local _fl = p.indexOf("/furniture/");\n'
+        "    if (_fl >= 0) {\n"
+        "      local _rest = p.slice(_fl + 11);\n"
+        '      local _u = _rest.indexOf("_");\n'
+        '      local _d = _rest.indexOf(".");\n'
+        "      local _end = (_u >= 0 && (_d < 0 || _u < _d)) ? _u : _d;\n"
+        "      if (_end > 0) {\n"
+        "        try {\n"
+        "          local _fid = int(_rest.slice(0, _end));\n"
+        '          if (("gamesetting" in getroottable()) && ::gamesetting && (_fid in ::gamesetting.furniture_settings)) {\n'
+        "            local _ft = ::gamesetting.furniture_settings[_fid].type;\n"
+        "            local _fmap = {\n"
+        '              [1] = "sewing",\n'
+        '              [2] = "dresser",\n'
+        '              [3] = "decor",\n'
+        '              [6] = "lamp",\n'
+        '              [7] = "bed",\n'
+        '              [8] = "table",\n'
+        '              [9] = "chair",\n'
+        '              [10] = "bookshelf",\n'
+        '              [11] = "rug",\n'
+        '              [12] = "tv",\n'
+        '              [13] = "plant",\n'
+        '              [14] = "fireplace",\n'
+        '              [15] = "decor",\n'
+        '              [16] = "decor",\n'
+        '              [17] = "lamp",\n'
+        '              [19] = "decor",\n'
+        '              [20] = "bookshelf",\n'
+        '              [21] = "lamp",\n'
+        '              [22] = "bookshelf",\n'
+        '              [23] = "dresser",\n'
+        '              [24] = "lamp",\n'
+        '              [30] = "dresser",\n'
+        '              [31] = "dining",\n'
+        '              [32] = "dining",\n'
+        '              [33] = "table",\n'
+        '              [34] = "swing",\n'
+        '              [35] = "piano",\n'
+        '              [36] = "rocking",\n'
+        '              [37] = "decor",\n'
+        '              [38] = "trampoline",\n'
+        '              [39] = "fishbowl",\n'
+        '              [43] = "phone"\n'
+        "            };\n"
+        "            if (_ft in _fmap) _cat = _fmap[_ft];\n"
+        "          }\n"
+        "        } catch (_e2) {}\n"
+        "      }\n"
+        "    }\n"
+        '    _fb = "/image/icon/furniture/cat_" + _cat + ".png";\n'
+        '  } else if (p.indexOf("/image/icon/gacha/") >= 0 || p.indexOf("/ui/image/gacha/") >= 0) {\n'
+        '    if (p.indexOf("aurora") >= 0) _fb = "/image/icon/gacha/gacha_image_aurora.png";\n'
+        '    else if (p.indexOf("happiness") >= 0) _fb = "/image/icon/gacha/gacha_image_happiness.png";\n'
+        '    else _fb = "/image/icon/gacha/gacha_image.png";\n'
+        '  } else if (p.indexOf("/image/icon/room/") >= 0) {\n'
+        '    _fb = "/image/icon/room/room/999.png";\n'
+        '  } else if (p.indexOf("/image/icon/shop/") >= 0) {\n'
+        '    _fb = "/image/icon/shop/rm_default.png";\n'
+        '  } else if (p.indexOf("/image/icon/item/") >= 0) {\n'
+        '    _fb = "/image/icon/item/item.png";\n'
+        '  } else if (p.indexOf("/image/icon/motion/") >= 0) {\n'
+        '    _fb = "/image/icon/motion/motion1/random.png";\n'
+        '  } else if (p.indexOf("/image/icon/series/") >= 0) {\n'
+        '    _fb = "/image/icon/series/none.png";\n'
+        '  } else if (p.indexOf("/image/icon/diary/") >= 0) {\n'
+        '    _fb = "/image/icon/diary/page1/1.png";\n'
+        '  } else if (p.indexOf("/image/icon/character/ss_chara_icon/") >= 0) {\n'
+        '    _fb = "/image/icon/character/ss_chara_icon/default_icon.png";\n'
+        '  } else if (p.indexOf("/image/icon/chara_diary/") >= 0) {\n'
+        '    _fb = "/image/icon/chara_diary/chara_diary/1.png";\n'
+        '  } else if (p.indexOf("/image/icon/chara_slot/") >= 0) {\n'
+        '    _fb = "/image/icon/chara_slot/chara_slot/1.png";\n'
+        '  } else if (p.indexOf("/menu/bg_") >= 0) {\n'
+        '    _fb = "/ui/image/base/back_y.png";\n'
+        '  } else if (p.indexOf("/image/icon/menu/menu/") >= 0) {\n'
+        '    _fb = "/image/icon/menu/menu/icon_0.png";\n'
+        '  } else if (p.indexOf("/image/icon/title/title/") >= 0) {\n'
+        '    _fb = "/image/icon/title/title/icon_999.png";\n'
+        '  } else if (p.indexOf("/dl/panelmission/") >= 0) {\n'
+        '    _fb = "/dl/panelmission/default_piece.png";\n'
+        '  } else if (p.indexOf("/dl/loadingbg/") >= 0) {\n'
+        '    _fb = "/dl/loadingbg/pop/EN/room2.png";\n'
+        "  } else {\n"
+        '    _fb = "/image/icon/character/ss_chara_icon/icon_kitty.png";\n'
+        "  }\n"
+        "  local _res = ::getResource(_fb);\n"
+        '  if (!_res) _res = ::getResource(p.indexOf("/menu/bg_") >= 0 ? "/ui/image/base/back_y.png" : "/ui/image/base/icon_change.png");\n'
+        "  return _res;\n"
+        "}\n\n"
+    )
+
     patches = 0
 
     target_tex = (
@@ -206,9 +362,7 @@ def patch_missing_icon_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
         "  if (src instanceof SS_STRING) {\n"
         "    local _orig_path = src;\n"
         "    src = ::getResource(src);\n"
-        '    if (!src && (_orig_path.endsWith(".png") || _orig_path.endsWith(".jpg"))) {\n'
-        '      src = ::getResource("/ui/image/base/icon_change.png");\n'
-        "    }\n"
+        "    if (!src) src = _resolveFallbackImage(_orig_path);\n"
         "    if (!src) return null;\n"
         "  }"
     )
@@ -229,9 +383,7 @@ def patch_missing_icon_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
         "    if (!r && old_path) {\n"
         "      r = ::getResource(old_path);\n"
         "    }\n"
-        '    if (!r && (path.endsWith(".png") || path.endsWith(".jpg"))) {\n'
-        '      r = ::getResource(path.indexOf("/menu/bg_") >= 0 ? "/ui/image/base/back_y.png" : "/ui/image/base/icon_change.png");\n'
-        "    }\n"
+        "    if (!r) r = _resolveFallbackImage(path);\n"
         "\n"
         "    if (!r) {\n"
         "      return errsp ? getErrorSprite(path) : null;\n"
@@ -244,7 +396,7 @@ def patch_missing_icon_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
     if patches == 0:
         return sk_bytes, 0
 
-    return encode_sk(src), patches
+    return encode_sk(helper + src), patches
 
 
 def patch_charafocus_finish_mdl(sk_bytes: bytes) -> tuple[bytes, int]:
@@ -289,24 +441,64 @@ def patch_sentence_processor_cleanup(sk_bytes: bytes) -> tuple[bytes, int]:
 
 
 def patch_missing_furniture_script(sk_bytes: bytes) -> tuple[bytes, int]:
-    """Guard the talk-scene furniture builder like the normal furniture builder."""
+    """Patch 130.sk (ViewFactory) for missing scripts, missing character hands, and missing shadows."""
     if sk_bytes[:2] != b"\xfa\xfa":
         return sk_bytes, 0
     src = _decompile_sk_bytes(sk_bytes)
-    target = (
+    patches = 0
+
+    target_script = (
         '      body.setScript(::getResource("/res/furniture" <+ furniture_setting.script));\n'
         '      body.startScript("start");'
     )
-    replacement = (
+    repl_script = (
         '      local _res = ::getResource("/res/furniture" <+ furniture_setting.script);\n'
         "      if (_res) {\n"
         "        body.setScript(_res);\n"
         '        body.startScript("start");\n'
         "      }"
     )
-    if target not in src:
+    if target_script in src:
+        src = src.replace(target_script, repl_script, 1)
+        patches += 1
+
+    target_delivery = '    body.setScript(::getResource("/res/furniture/delivery/delivery.sk3"));'
+    repl_delivery = (
+        '    local _deliv_res = ::getResource("/res/furniture/delivery/delivery.sk3");\n'
+        "    if (_deliv_res) {\n"
+        "      body.setScript(_deliv_res);\n"
+        "    }"
+    )
+    if "_deliv_res" not in src and target_delivery in src:
+        src = src.replace(target_delivery, repl_delivery, 1)
+        patches += 1
+
+    target_hands = "    body3.visible_distance = visible_distance;"
+    repl_hands = (
+        "    body3.visible_distance = visible_distance;\n"
+        '    if (!::getResource(chara_set.handdir + "/paR.pm")) rhand3.visible = false;\n'
+        '    if (!::getResource(chara_set.handdir + "/paL.pm")) lhand3.visible = false;'
+    )
+    if "rhand3.visible = false" not in src and target_hands in src:
+        src = src.replace(target_hands, repl_hands, 1)
+        patches += 1
+
+    target_shadow = (
+        "    foreach (_shadow in _shadows) {\n"
+        '      local _shadow_obj = SK3DObject("/res/shadow/shadow_" <+ _shadow.id <+ ".pm");'
+    )
+    repl_shadow = (
+        "    foreach (_shadow in _shadows) {\n"
+        '      if (!::getResource("/res/shadow/shadow_" <+ _shadow.id <+ ".pm")) continue;\n'
+        '      local _shadow_obj = SK3DObject("/res/shadow/shadow_" <+ _shadow.id <+ ".pm");'
+    )
+    if 'if (!::getResource("/res/shadow/shadow_" <+ _shadow.id <+ ".pm")) continue;' not in src and target_shadow in src:
+        src = src.replace(target_shadow, repl_shadow)
+        patches += 1
+
+    if patches == 0:
         return sk_bytes, 0
-    return encode_sk(src.replace(target, replacement, 1)), 1
+    return encode_sk(src), patches
 
 
 def patch_furniture_balloon_diagnostic(sk_bytes: bytes) -> tuple[bytes, int]:
@@ -491,19 +683,45 @@ def patch_homeui_eventstopper(sk_bytes: bytes) -> tuple[bytes, int]:
 
 
 def patch_missing_pm_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
-    """Patch SK3DObject.sk (in main.sxr) so missing CDN .pm models fall back to a valid bundled .pm.
-
-    Standalone APK v1.0.4 bundles all 3D rooms, animations, facial rigs, and base furniture,
-    but omits the CDN-only character clothes/hands/extra-furniture packs (2,3,4,8).
-    """
+    """Patch SK3DObject.sk (in main.sxr) with smart Sanrio character, furniture, and shadow .pm fallbacks."""
     if sk_bytes[:2] != b"\xfa\xfa":
         return sk_bytes, 0
 
     src = _decompile_sk_bytes(sk_bytes)
+    if 'src.endsWith(".pm")' in src:
+        return sk_bytes, 0
+
     target = '      if (!r) throw Exception("source path not found : " <+ src);'
     repl = (
         '      if (!r && src.endsWith(".pm")) {\n'
-        '        r = ::getResource(src.indexOf("/furniture/") >= 0 ? "/res/goods/goods_1/flower.pm" : "/res/facial/kitty_face.pm");\n'
+        '        local _fb = "/res/facial/kitty_face.pm";\n'
+        '        if (src.indexOf("/res/clothes/") >= 0) {\n'
+        '          local _keys = ["mymelo", "purin", "cinnamon", "kiki", "lala", "keroppi", "pocha", "mello", "mell", "ribon", "kitty"];\n'
+        "          foreach (_k in _keys) {\n"
+        '            if (src.endsWith("/" + _k + ".pm")) {\n'
+        '              _fb = "/res/facial/" + _k + "_face.pm";\n'
+        "              break;\n"
+        "            }\n"
+        "          }\n"
+        '        } else if (src.indexOf("/furniture/") >= 0) {\n'
+        '          _fb = "/res/goods/goods_1/flower.pm";\n'
+        '          if (src.indexOf("table") >= 0 || src.indexOf("desk") >= 0 || src.indexOf("dining") >= 0) {\n'
+        '            _fb = "/res/goods/mv/table_mv.pm";\n'
+        '          } else if (src.indexOf("book") >= 0 || src.indexOf("shelf") >= 0) {\n'
+        '            _fb = "/res/goods/goods_1/book.pm";\n'
+        '          } else if (src.indexOf("sewing") >= 0 || src.indexOf("machine") >= 0) {\n'
+        '            _fb = "/res/goods/goods_1/sewingmachine_cloth_good.pm";\n'
+        '          } else if (src.indexOf("balloon") >= 0 || src.indexOf("swing") >= 0 || src.indexOf("trampoline") >= 0) {\n'
+        '            _fb = "/res/goods/goods_1/balloon.pm";\n'
+        '          } else if (src.indexOf("pie") >= 0 || src.indexOf("cake") >= 0 || src.indexOf("tea") >= 0 || src.indexOf("cafe") >= 0 || src.indexOf("kitchen") >= 0 || src.indexOf("cup") >= 0) {\n'
+        '            _fb = "/res/goods/goods_1/applepie_tray.pm";\n'
+        '          } else if (src.indexOf("music") >= 0 || src.indexOf("piano") >= 0 || src.indexOf("tambourine") >= 0) {\n'
+        '            _fb = "/res/goods/goods_1/tambourine.pm";\n'
+        "          }\n"
+        '        } else if (src.indexOf("/shadow/") >= 0) {\n'
+        '          _fb = "/efx/furniture_select/plane_1010.pm";\n'
+        "        }\n"
+        "        r = ::getResource(_fb);\n"
         "      }\n"
         '      if (!r) throw Exception("source path not found : " <+ src);'
     )

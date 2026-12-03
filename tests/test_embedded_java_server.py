@@ -306,7 +306,10 @@ def test_embedded_java_server_full_gameplay_and_restart_persistence(compiled_jav
         assert srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 1100, "params": 0})["costume_id"] == 109001
         buy = srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 1302, "params": [1, 0, 1.25, 0, 2.5, 90]})
         assert buy["ret"] == 1 and buy["buy_uid"] >= 100
-        gacha = srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 3100, "params": {}})
+        # Grant enough FreeRM for Aurora Gacha (150 RM) and execute 1-pull [1, 0]
+        charge = srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 5000, "params": {"productId": "cyberstep.cssp.rm120"}})
+        assert charge["ret"] == 1
+        gacha = srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 3100, "params": [1, 0]})
         assert gacha["ret"] == 1 and len(json.loads(gacha["reward0"])) == 6
         assert srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 200, "params": {"ids": [1, 2]}})["ret"] == 1
         assert srv.post_enc("/app_kitty/main", {"sid": sid, "cmd": 1500, "params": {}})["add_gm"] == 20

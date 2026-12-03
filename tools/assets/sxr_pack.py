@@ -299,6 +299,177 @@ def patch_sxr(sxr_path, output_path, patch_fn):
     return patches_applied, len(orig_entities)
 
 
+def append_entities_to_sxr(
+    sxr_path,
+    extra_entities: list[tuple[str, bytes]],
+    output_path=None,
+    encrypted: bool = False,
+    compression: int = 0,
+) -> dict[str, int]:
+    """Append new binary entities to an existing SXR bundle and update root child_count.
+
+    Args:
+        sxr_path: Source SXR bundle path.
+        extra_entities: Sequence of (virtual_path, raw_bytes) pairs to append.
+        output_path: Destination SXR path (defaults to sxr_path in-place).
+        encrypted: Whether appended entities should be XOR-encrypted.
+        compression: SXR compression type for appended entities (0=none, 6=zlib, 10=lz4).
+
+    Returns:
+        Mapping of virtual_path -> assigned integer entity ID (e.g. 12, 13, ...).
+    """
+    if output_path is None:
+        output_path = sxr_path
+
+    sxr_data = Path(sxr_path).read_bytes()
+    if sxr_data[:4] != b"SXR " or sxr_data[4:8] != b"DEFL" or sxr_data[8:10] != b"&F":
+        raise ValueError(f"Invalid SXR header in {sxr_path}")
+
+    orig_trailer_offset = read_u64_be(sxr_data, 10)
+    orig_trailer_length = read_u32_be(sxr_data, 18)
+    orig_preamble = sxr_data[HEADER_SIZE:DATA_START_OFFSET]
+    if len(orig_preamble) < PREAMBLE_SIZE:
+        orig_preamble = orig_preamble + b"\x00" * (PREAMBLE_SIZE - len(orig_preamble))
+
+    trailer_raw = sxr_data[orig_trailer_offset : orig_trailer_offset + orig_trailer_length]
+    trailer_decoded = decode_trailer(orig_trailer_offset, orig_trailer_length, trailer_raw)
+    orig_entities = parse_trailer_full(trailer_decoded)
+
+    data_payload = bytearray()
+    new_entities = []
+    numeric_ids = [int(e["name"]) for e in orig_entities if e["name"].isdigit()]
+    next_id = (max(numeric_ids) + 1) if numeric_ids else 0
+
+    root_updated = False
+    for ent in orig_entities:
+        if ent["data_size"] == 0:
+            child_count = ent["child_count"]
+            if not root_updated and ent["name"] == "":
+                child_count += len(extra_entities)
+                root_updated = True
+            new_entities.append(
+                {
+                    "name": ent["name"],
+                    "data_offset": 0,
+                    "data_size": 0,
+                    "encrypted": ent["encrypted"],
+                    "compression": ent["compression"],
+                    "decompressed_size": ent["decompressed_size"],
+                    "child_count": child_count,
+                    "unknown": ent["unknown"],
+                }
+            )
+            continue
+
+        raw_stored = sxr_data[ent["data_offset"] : ent["data_offset"] + ent["data_size"]]
+        cur_offset = DATA_START_OFFSET + len(data_payload)
+        aligned_offset = _align16(cur_offset)
+        if aligned_offset > cur_offset:
+            data_payload += b"\x00" * (aligned_offset - cur_offset)
+
+        new_entities.append(
+            {
+                "name": ent["name"],
+                "data_offset": aligned_offset,
+                "data_size": len(raw_stored),
+                "encrypted": ent["encrypted"],
+                "compression": ent["compression"],
+                "decompressed_size": ent["decompressed_size"],
+                "child_count": ent["child_count"],
+                "unknown": ent["unknown"],
+            }
+        )
+        data_payload += raw_stored
+
+    assigned_ids: dict[str, int] = {}
+    for vpath, raw_bytes in extra_entities:
+        eid = next_id
+        next_id += 1
+        ename = str(eid)
+        assigned_ids[vpath] = eid
+
+        comp_bytes, comp_type, decomp_size = compress_data(raw_bytes, compression)
+        stored = decrypt_entity(ename, comp_bytes) if encrypted else comp_bytes
+
+        cur_offset = DATA_START_OFFSET + len(data_payload)
+        aligned_offset = _align16(cur_offset)
+        if aligned_offset > cur_offset:
+            data_payload += b"\x00" * (aligned_offset - cur_offset)
+
+        new_entities.append(
+            {
+                "name": ename,
+                "data_offset": aligned_offset,
+                "data_size": len(stored),
+                "encrypted": encrypted,
+                "compression": comp_type,
+                "decompressed_size": decomp_size,
+                "child_count": 0,
+                "unknown": b"\x00" * 8,
+            }
+        )
+        data_payload += stored
+
+    cur_end = DATA_START_OFFSET + len(data_payload)
+    trailer_offset = _align16(cur_end)
+    if trailer_offset > cur_end:
+        data_payload += b"\x00" * (trailer_offset - cur_end)
+
+    trailer_encrypted, trailer_length = build_trailer(new_entities, trailer_offset)
+
+    header = bytearray()
+    header += b"SXR "
+    header += b"DEFL"
+    header += b"&F"
+    header += write_u64_be(trailer_offset)
+    header += write_u32_be(trailer_length)
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "wb") as f:
+        f.write(header)
+        f.write(orig_preamble)
+        f.write(data_payload)
+        f.write(trailer_encrypted)
+
+    return assigned_ids
+
+
+def register_pkg_entries(pkg: dict, path_entries: list[tuple[str, int, int]]) -> dict:
+    """Merge (virtual_path, sxr_index, entity_id) entries into main.sxr's pkg.json tree."""
+    root = pkg["entries"][0]
+    root_name = root[1]
+
+    for vpath, sxr_idx, entity_id in path_entries:
+        rel = vpath.lstrip("/")
+        prefix = f"{root_name}/"
+        if rel.startswith(prefix):
+            rel = rel[len(prefix) :]
+        parts = [p for p in rel.split("/") if p]
+        if not parts:
+            continue
+
+        node = root
+        for dir_name in parts[:-1]:
+            children = node[2]
+            match = next((c for c in children if c[0] == 1 and c[1] == dir_name), None)
+            if match is None:
+                match = [1, dir_name, []]
+                children.append(match)
+            node = match
+
+        filename = parts[-1]
+        children = node[2]
+        existing = next((c for c in children if c[0] == 0 and c[1] == filename), None)
+        if existing is not None:
+            existing[2] = sxr_idx
+            existing[3] = entity_id
+        else:
+            children.append([0, filename, sxr_idx, entity_id])
+
+    return pkg
+
+
 def repack_sxr(input_dir, output_path, compression="zlib", encrypt=False):
     """Repack extracted files into an SXR bundle.
 

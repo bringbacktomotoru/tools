@@ -8,8 +8,21 @@ ROOT = Path(__file__).resolve().parent.parent
 SXR_DIR = ROOT / ".cache" / "sxr"
 
 from tools.assets.sxr_extract import decode_trailer, decrypt_entity, extract_sxr, parse_entities, read_u32_be, read_u64_be
-from tools.assets.sxr_pack import decompress_data, repack_sxr
-from tools.build.build_apk import patch_sakana_proj, patch_sk_strings, patch_sxr_bundle
+from tools.assets.sxr_pack import (
+    append_entities_to_sxr,
+    decompress_data,
+    parse_trailer_full,
+    register_pkg_entries,
+    repack_sxr,
+)
+from tools.build.build_apk import (
+    CURATED_ASSETS_DIR,
+    _update_pkg_json,
+    load_curated_entities,
+    patch_sakana_proj,
+    patch_sk_strings,
+    patch_sxr_bundle,
+)
 from tools.squirrel.patch import apply_debug_patch
 from tools.squirrel.sk_encoder import encode_sk
 from tools.squirrel.sk_decompiler import Decompiler
@@ -148,7 +161,7 @@ def test_patched_offline_apk_integrity():
         checks = [("main.sxr", pkg["mainsxr"]["md5"], pkg["mainsxr"]["size"])] + [
             (f"{x['sxrname']}-0{x['version']:x}.sxr", x["md5"], x["size"])
             for x in pkg["sxrlist"]
-            if x["sxrname"] in ("1", "0")
+            if x["sxrname"] in ("1", "0", "5")
         ]
         for fn, expected_md5, expected_size in checks:
             raw = z.read(f"assets/sxr/{fn}")
@@ -261,9 +274,15 @@ def test_debug_mode_applies_all_debug_patches_and_roundtrips(tmp_path):
     assert "PRESSED_START_ERR: " in src_129
     assert "::gamesession.sendReportToServer(_dbg_msg);" in src_129
 
-    # 3. 158.sk: missing BGM fallback
+    # 3. 158.sk: alternating BGM01/BGM02 fallback + character voice fallback
     src_158 = _decompile_sk(_read_sxr_entity(dst_1, "158"))
-    assert 'if (!r) r = ::getResource("/music/BGM01.ogg");' in src_158
+    assert "/music/BGM01.ogg" in src_158
+    assert "/music/BGM02.ogg" in src_158
+    assert "/snd/voice/kitty/KT01.wav" in src_158
+    assert "/snd/voice/mymelo/MM01.wav" in src_158
+    assert "/snd/voice/purin/PN01.wav" in src_158
+    assert "/snd/voice/cinnamon/CN01.wav" in src_158
+    assert "/snd/voice/keroppi/KR01.wav" in src_158
 
     # 4. 194.sk: URLs patched FIRST, then ENABLE_AR <- false chained on top
     src_194 = _decompile_sk(_read_sxr_entity(dst_1, "194"))
@@ -276,8 +295,13 @@ def test_debug_mode_applies_all_debug_patches_and_roundtrips(tmp_path):
     src_267 = _decompile_sk(_read_sxr_entity(dst_1, "267"))
     assert "if (!r) return;" in src_267
 
-    # 6. 270.sk: missing icon/bg fallback
+    # 6. 270.sk: smart missing icon/bg fallback
     src_270 = _decompile_sk(_read_sxr_entity(dst_1, "270"))
+    assert "_resolveFallbackImage" in src_270
+    assert "/image/icon/costume/" in src_270
+    assert "/image/icon/furniture/cat_" in src_270
+    assert "/dl/panelmission/default_piece.png" in src_270
+    assert "/image/icon/gacha/gacha_image" in src_270
     assert "/ui/image/base/icon_change.png" in src_270
     assert "/ui/image/base/back_y.png" in src_270
 
@@ -301,17 +325,13 @@ def test_debug_mode_applies_all_debug_patches_and_roundtrips(tmp_path):
     src_421 = _decompile_sk(_read_sxr_entity(dst_1, "421"))
     assert "printexception(ex);" in src_421
 
-    # 7c. 376.sk & 421.sk: dialogue bubble end-of-talk softlock fix (_mdl -> this.model + cleanup guard)
-    src_376 = _decompile_sk(_read_sxr_entity(dst_1, "376"))
-    assert "showGetHapinessEffect(this.model);" in src_376
-    assert "showGetHapinessEffect(_mdl);" not in src_376
-    src_421 = _decompile_sk(_read_sxr_entity(dst_1, "421"))
-    assert "printexception(ex);" in src_421
-
-    # 8. SK3DObject.sk: missing .pm fallback
+    # 8. SK3DObject.sk: smart missing .pm fallback
     src_sk3d = _decompile_sk(_read_sxr_entity(dst_main, "SK3DObject.sk"))
     assert "/res/goods/goods_1/flower.pm" in src_sk3d
+    assert "/res/goods/mv/table_mv.pm" in src_sk3d
     assert "/res/facial/kitty_face.pm" in src_sk3d
+    assert "/efx/furniture_select/plane_1010.pm" in src_sk3d
+    assert "/res/clothes/" in src_sk3d
 
 
 def test_apply_debug_patch_ignores_unknown_and_non_sk():
@@ -353,7 +373,13 @@ def test_runtime_patches_match_real_client_entities():
     for telemetry in (False, True):
         patched, description = apply_debug_patch("130", furniture, telemetry)
         assert description and patched != furniture
-        assert "body.setScript(_res);" in _decompile_sk(patched)
+        decoded = _decompile_sk(patched)
+        assert "body.setScript(_res);" in decoded
+        assert "body.setScript(_deliv_res);" in decoded
+        assert "rhand3.visible = false;" in decoded
+        assert "lhand3.visible = false;" in decoded
+        assert 'if (!::getResource("/res/shadow/shadow_" <+ _shadow.id <+ ".pm")) continue;' in decoded
+        assert apply_debug_patch("130", patched, telemetry) == (patched, None)
 
 
 def test_furniture_balloon_diagnostic_real_entity_288_is_test_only_and_idempotent():
@@ -446,3 +472,102 @@ def test_tutorial_furniture_diagnostic_real_entity_383_is_atomic_test_only_and_i
     assert "_scene.setLockTapChara(true);" in patched_function
     assert "_tl.focusOut();" in patched_function
     assert apply_debug_patch("383", patched, include_telemetry=True) == (patched, None)
+
+
+def test_curated_assets_present_and_compact():
+    """Verify all curated Sanrio/UI PNGs exist, have valid PNG headers, and stay compact."""
+    import struct
+
+    entities = load_curated_entities(CURATED_ASSETS_DIR)
+    assert len(entities) >= 80
+    paths = {vp for vp, _ in entities}
+
+    # All 11 Sanrio characters + default_icon + diary + slot
+    for key in ("kitty", "mymelo", "lala", "mell", "ribon", "purin", "cinnamon", "kiki", "pocha", "keroppi", "mello"):
+        assert f"/project/image/icon/character/ss_chara_icon/icon_{key}.png" in paths
+    assert "/project/image/icon/character/ss_chara_icon/default_icon.png" in paths
+
+    for cid in (1, 2, 3, 4, 7, 101, 102, 103, 104, 105, 107):
+        assert f"/project/image/icon/chara_diary/chara_diary/{cid}.png" in paths
+        assert f"/project/image/icon/chara_slot/chara_slot/{cid}.png" in paths
+
+    for rid in (1, 2, 3, 4, 5, 999):
+        assert f"/project/image/icon/room/room/{rid}.png" in paths
+    assert "/project/image/icon/room/room/icon_room_slot.png" in paths
+    assert "/project/image/icon/room/room/frame_room.png" in paths
+    assert "/project/image/icon/gacha/gacha_image_aurora.png" in paths
+    assert "/project/image/icon/gacha/gacha_image_happiness.png" in paths
+    assert "/project/image/icon/gacha/gacha_image.png" in paths
+    assert "/project/dl/panelmission/default_piece.png" in paths
+
+    total_size = 0
+    for vp, raw in entities:
+        assert raw[:8] == b"\x89PNG\r\n\x1a\n", f"{vp} invalid PNG signature"
+        w, h = struct.unpack_from(">II", raw, 16)
+        assert w >= 64 and h >= 64, f"{vp} too small: {w}x{h}"
+        total_size += len(raw)
+
+    assert total_size < 3 * 1024 * 1024, f"Curated assets too large: {total_size} bytes"
+
+
+def test_append_entities_to_sxr_and_register_pkg_entries(tmp_path):
+    """Verify appending entities to 5-0109.sxr updates child_count and main.sxr/pkg.json registers them."""
+    import hashlib
+    import json
+
+    src_5 = SXR_DIR / "5-0109.sxr"
+    src_main = SXR_DIR / "main.sxr"
+    if not src_5.exists() or not src_main.exists():
+        pytest.skip(".cache/sxr/5-0109.sxr or main.sxr not present")
+
+    dst_5 = tmp_path / "5-0109.sxr"
+    dst_main = tmp_path / "main.sxr"
+    dst_5.write_bytes(src_5.read_bytes())
+    dst_main.write_bytes(src_main.read_bytes())
+
+    curated = load_curated_entities(CURATED_ASSETS_DIR)
+    assigned = append_entities_to_sxr(dst_5, curated)
+    assert len(assigned) == len(curated)
+    assert min(assigned.values()) == 12
+    assert max(assigned.values()) == 12 + len(curated) - 1
+
+    raw_5 = dst_5.read_bytes()
+    to5, tl5 = read_u64_be(raw_5, 10), read_u32_be(raw_5, 18)
+    ents5 = parse_trailer_full(decode_trailer(to5, tl5, raw_5[to5 : to5 + tl5]))
+    assert ents5[0]["name"] == ""
+    assert ents5[0]["child_count"] == 12 + len(curated)
+    assert len(ents5) == 1 + 12 + len(curated)
+
+    # Verify a few appended payloads match byte-for-byte
+    by_name = {e["name"]: e for e in ents5}
+    for vp, expected_bytes in curated[:5]:
+        ent = by_name[str(assigned[vp])]
+        stored = raw_5[ent["data_offset"] : ent["data_offset"] + ent["data_size"]]
+        assert stored == expected_bytes
+
+    # Register in main.sxr/pkg.json and verify both 5-0109.sxr metadata and virtual paths
+    meta = {"5-0109.sxr": (len(raw_5), hashlib.md5(raw_5).hexdigest().upper())}
+    assert patch_sxr_bundle(dst_main, "http://127.0.0.1:18080", updated_sxr_meta=meta, extra_pkg_entries=assigned) == 3
+
+    pkg = json.loads(_read_sxr_entity(dst_main, "pkg.json").decode("utf-8"))
+    item_5 = next(x for x in pkg["sxrlist"] if x["sxrname"] == "5")
+    assert item_5["size"] == len(raw_5)
+    assert item_5["md5"] == hashlib.md5(raw_5).hexdigest().upper()
+
+    def _walk(node, prefix=""):
+        if node[0] == 1:
+            for c in node[2]:
+                yield from _walk(c, f"{prefix}/{node[1]}")
+        else:
+            yield (f"{prefix}/{node[1]}", node[2], node[3])
+
+    tree_map = {p: (idx, eid) for p, idx, eid in _walk(pkg["entries"][0])}
+    for vp, eid in assigned.items():
+        assert tree_map[vp] == (3, eid)
+
+    # Verify register_pkg_entries is idempotent on existing entries
+    register_pkg_entries(pkg, [("/project/image/icon/shop/rm_default.png", 3, 999)])
+    assert any(
+        p == "/project/image/icon/shop/rm_default.png" and idx == 3 and eid == 999
+        for p, idx, eid in _walk(pkg["entries"][0])
+    )
