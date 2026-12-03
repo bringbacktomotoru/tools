@@ -244,19 +244,29 @@ def _consume_userdata_array(datas: list):
     for _ in range(get()):
         cid, _exp, lvl, _hp, _pt, _pp, _pm, _ct = [get() for _ in range(8)]
         _motions = [get() for _ in range(get())]
-        assert get() == 0  # has_work
+        parsed["gacha_data"] = []
+    for _ in range(get()):
+        parsed["gacha_data"].append([get() for _ in range(6)])  # has_work
         parsed["costumes"].append({"id": cid, "level": lvl})
-    assert get() == 0
+    parsed["gacha_data"] = []
+    for _ in range(get()):
+        parsed["gacha_data"].append([get() for _ in range(6)])
 
     # Items, purchase records, GachaData, completed tutorials, costume requests and mail
     for _ in range(get()):
         _id, _nums = get(), get()
     for _ in range(get()):
         _id, _nums = get(), get()
-    assert get() == 0
+    parsed["gacha_data"] = []
+    for _ in range(get()):
+        parsed["gacha_data"].append([get() for _ in range(6)])
     parsed["end_tutorial_ids"] = [get() for _ in range(get())]
-    assert get() == 0
-    assert get() == 0
+    parsed["gacha_data"] = []
+    for _ in range(get()):
+        parsed["gacha_data"].append([get() for _ in range(6)])
+    parsed["gacha_data"] = []
+    for _ in range(get()):
+        parsed["gacha_data"].append([get() for _ in range(6)])
 
     # Characters, bonus happiness and ad video
     for _ in range(get()):
