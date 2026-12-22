@@ -19,8 +19,13 @@ import struct
 import tempfile
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from tools.android.embed_server import inject_embedded_server_into_dex
+from tools.android.embed_server import (
+    inject_embedded_server_into_dex,
+    inject_online_relay_into_dex,
+    patch_online_apk_dex,
+)
 from tools.android.sign_apk import align_and_sign_apk
 from tools.assets.fetch_base import DEFAULT_APK_PATH, ensure_base_apk
 from tools.assets.sxr_pack import append_entities_to_sxr, patch_sxr, register_pkg_entries
@@ -29,6 +34,7 @@ from tools.squirrel.patch import apply_debug_patch
 CURATED_ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets" / "curated"
 
 DEFAULT_OFFLINE_PORT = 18080
+DEFAULT_ANDROID_RELAY_PORT = 18881
 DEFAULT_ONLINE_TEST_URL = "http://127.0.0.1:18880"
 
 OLD_SK_URLS = (
@@ -92,6 +98,30 @@ def patch_sk_strings(sk_bytes: bytes, replacements: dict[str, str]) -> tuple[byt
     return header_and_code + rebuilt_strs, count
 
 
+def validate_android_relay_url(url: str) -> str:
+    """Validate and normalize the HTTPS origin/base path accepted by the relay."""
+    if not isinstance(url, str) or not url or url != url.strip():
+        raise ValueError("--android-https-relay requires a non-empty, whitespace-free HTTPS URL")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):
+        raise ValueError("--android-https-relay URL must not contain control characters")
+    if "?" in url or "#" in url:
+        raise ValueError("--android-https-relay URL must not include a query or fragment")
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port  # Access validates malformed/out-of-range port syntax.
+    except ValueError as exc:
+        raise ValueError(f"Invalid --android-https-relay URL: {exc}") from exc
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise ValueError("--android-https-relay requires an absolute HTTPS URL with a hostname")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("--android-https-relay URL must not contain userinfo")
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError("--android-https-relay URL port must be between 1 and 65535")
+    if parsed.netloc.endswith(":"):
+        raise ValueError("--android-https-relay URL has an empty port")
+    return url.rstrip("/")
+
+
 def patch_sakana_proj(raw_bytes: bytes, server_url: str) -> tuple[bytes, int]:
     """Replace serverurl, pkgurl, and inspect_pkgurl inside sakana.proj text."""
     try:
@@ -111,15 +141,18 @@ def patch_sakana_proj(raw_bytes: bytes, server_url: str) -> tuple[bytes, int]:
     return text.encode("utf-8"), count
 
 
+CURATED_ASSET_SUFFIXES = (".png", ".pm", ".mdl")
+
+
 def load_curated_entities(curated_dir: Path = CURATED_ASSETS_DIR) -> list[tuple[str, bytes]]:
-    """Load pre-generated curated PNGs using stdlib only (no Pillow required at build time)."""
+    """Load pre-generated curated PNG, PM, and MDL assets using stdlib only."""
     if not curated_dir.is_dir():
         return []
     entities: list[tuple[str, bytes]] = []
-    for png_path in sorted(curated_dir.rglob("*.png")):
-        if png_path.is_file():
-            vpath = "/project/" + png_path.relative_to(curated_dir).as_posix()
-            entities.append((vpath, png_path.read_bytes()))
+    for asset_path in sorted(curated_dir.rglob("*")):
+        if asset_path.is_file() and asset_path.suffix.lower() in CURATED_ASSET_SUFFIXES:
+            vpath = "/project/" + asset_path.relative_to(curated_dir).as_posix()
+            entities.append((vpath, asset_path.read_bytes()))
     return entities
 
 
@@ -261,7 +294,7 @@ def build_apk(
     mode: str = "offline",
     url: str | None = None,
     output_path: str | Path | None = None,
-    port: int = DEFAULT_OFFLINE_PORT,
+    port: int | None = None,
     debug: bool | None = None,
     embed_server: bool | None = None,
     keystore_path: str | Path | None = None,
@@ -273,15 +306,19 @@ def build_apk(
     debug_png_path: str | Path | None = None,
     debug_png_bundle: str = "1-011b",
     debug_png_entity: str = "92",
+    android_https_relay: bool = False,
 ) -> Path:
     """Build a Tomotoru APK according to the requested mode."""
     if debug_png_path is not None and mode not in ("offline-test", "online-test"):
         raise ValueError("--debug-png is only available in test modes")
-    base_apk = Path(apk_path).resolve() if apk_path else ensure_base_apk(DEFAULT_APK_PATH)
-    if not base_apk.exists():
-        raise FileNotFoundError(f"Base APK not found: {base_apk}")
-
+    if android_https_relay and mode not in ("online", "online-test"):
+        raise ValueError("--android-https-relay is supported only with --mode online or online-test")
+    if port is None:
+        port = DEFAULT_ANDROID_RELAY_PORT if android_https_relay else DEFAULT_OFFLINE_PORT
     if mode == "original":
+        base_apk = Path(apk_path).resolve() if apk_path else ensure_base_apk(DEFAULT_APK_PATH)
+        if not base_apk.exists():
+            raise FileNotFoundError(f"Base APK not found: {base_apk}")
         out = Path(output_path or "dist/tomotoru-v1.0.4-original.apk").resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(base_apk, out)
@@ -313,7 +350,18 @@ def build_apk(
     else:
         raise ValueError(f"Unknown build mode: {mode}")
 
+    if android_https_relay:
+        server_url = validate_android_relay_url(server_url)
+        if not (1 <= port <= 65535):
+            raise ValueError("--port must be between 1 and 65535 when --android-https-relay is enabled")
+        if embed_server:
+            raise ValueError("--android-https-relay cannot be combined with the offline embedded server")
+
     server_url = server_url.rstrip("/")
+    sakana_server_url = f"http://127.0.0.1:{port}" if android_https_relay else server_url
+    base_apk = Path(apk_path).resolve() if apk_path else ensure_base_apk(DEFAULT_APK_PATH)
+    if not base_apk.exists():
+        raise FileNotFoundError(f"Base APK not found: {base_apk}")
     out_path = Path(output_path or default_out).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -351,7 +399,7 @@ def build_apk(
         if not extracted_map:
             raise RuntimeError("No assets/sxr/ bundles found in APK")
 
-        print(f"\n[2/4] Patching SXR bundles [mode={mode}, debug={debug}] -> {server_url} ...")
+        print(f"\n[2/4] Patching SXR bundles [mode={mode}, debug={debug}] -> {sakana_server_url} ...")
         modified_files: dict[str, Path] = {}
         modified_sxr_names: dict[str, Path] = {}
         updated_meta: dict[str, tuple[int, str]] = {}
@@ -371,10 +419,10 @@ def build_apk(
             if local_path.name == "5-0109.sxr" and curated_entities:
                 extra_pkg_entries = append_entities_to_sxr(local_path, curated_entities)
                 injected_curated = True
-                print(f"  Injected {len(extra_pkg_entries)} curated PNG(s) into {local_path.name}")
+                print(f"  Injected {len(extra_pkg_entries)} curated asset(s) into {local_path.name}")
             n = patch_sxr_bundle(
                 local_path,
-                server_url,
+                sakana_server_url,
                 updated_sxr_meta=updated_meta if is_main else None,
                 debug=debug,
                 runtime_fixes=True,
@@ -422,6 +470,28 @@ def build_apk(
             added_files["assets/tomotoru_offline.json"] = json.dumps(
                 {"port": port, "debug": bool(debug)}, separators=(",", ":")
             ).encode("utf-8")
+        elif android_https_relay:
+            print(
+                f"\n[2.5/4] Injecting opt-in Android HTTPS relay into classes.dex "
+                f"(127.0.0.1:{port})..."
+            )
+            with zipfile.ZipFile(base_apk, "r") as zin:
+                orig_dex = zin.read("classes.dex")
+            patched_dex = inject_online_relay_into_dex(orig_dex)
+            dex_local = work_dir / "classes.dex"
+            dex_local.write_bytes(patched_dex)
+            modified_files["classes.dex"] = dex_local
+            added_files["assets/tomotoru_online_relay.json"] = json.dumps(
+                {"url": server_url, "port": port}, separators=(",", ":")
+            ).encode("utf-8")
+        else:
+            print("\n[2.5/4] Patching classes.dex (ScreenshotHelper + IabHelper)...")
+            with zipfile.ZipFile(base_apk, "r") as zin:
+                orig_dex = zin.read("classes.dex")
+            patched_dex = patch_online_apk_dex(orig_dex)
+            dex_local = work_dir / "classes.dex"
+            dex_local.write_bytes(patched_dex)
+            modified_files["classes.dex"] = dex_local
 
         print("\n[3/4] Repacking APK...")
         unsigned_apk = work_dir / "unsigned.apk"
@@ -489,7 +559,17 @@ def main() -> None:
     )
     parser.add_argument("--apk", type=Path, default=None, help="Path to base APK (auto-fetched if omitted)")
     parser.add_argument("--url", default=None, help="Override server URL (required for --mode online unless ONLINE_SERVER_URL is set)")
-    parser.add_argument("--port", type=int, default=DEFAULT_OFFLINE_PORT, help="Embedded server loopback port (default: 18080)")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Loopback port (offline default: 18080; --android-https-relay default: 18881)",
+    )
+    parser.add_argument(
+        "--android-https-relay",
+        action="store_true",
+        help="Opt in to a device-local relay for an HTTPS online server (online modes only)",
+    )
     parser.add_argument("-o", "--output", type=Path, default=None, help="Output APK path")
     parser.add_argument("--keystore", type=Path, default=None, help="Optional signing keystore path")
     parser.add_argument("--ks-pass", default=os.environ.get("SIGNING_KS_PASS", "android"))
@@ -524,6 +604,7 @@ def main() -> None:
         debug_png_path=args.debug_png,
         debug_png_bundle=args.debug_png_bundle,
         debug_png_entity=args.debug_png_entity,
+        android_https_relay=args.android_https_relay,
     )
 
 

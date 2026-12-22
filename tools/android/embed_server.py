@@ -12,6 +12,7 @@ Pipeline:
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 ANDROID_SERVER_SRC = ROOT / "tomoffline" / "src" / "main" / "java" / "com" / "tomotoru" / "offline"
+ANDROID_JAVA_SRC = Path(__file__).resolve().parent / "java" / "com" / "tomotoru"
+ANDROID_RELAY_SRC = ANDROID_JAVA_SRC / "relay"
+ANDROID_HELPER_SRC = ANDROID_JAVA_SRC / "android"
 OFFLINE_SOURCE_RELATIVE = Path("src/main/java/com/tomotoru/offline")
 
 ANDROID_JAR_CANDIDATES = (
@@ -123,10 +127,37 @@ def offline_java_sources() -> list[Path]:
     return sorted(source_dir.glob("*.java"))
 
 
-def patch_sakana_application_smali(smali_path: Path) -> None:
-    """Inject OfflineServer.start(this) at the start of SakanaApplication.onCreate()."""
+def online_relay_java_sources() -> list[Path]:
+    """Return the opt-in Android relay sources, requiring its entry-point source."""
+    entry_point = ANDROID_RELAY_SRC / "OnlineRelay.java"
+    if not entry_point.is_file():
+        raise FileNotFoundError(
+            f"Android HTTPS relay source is missing at {entry_point}. "
+            "Add OnlineRelay.java before building with --android-https-relay."
+        )
+    return sorted(ANDROID_RELAY_SRC.rglob("*.java"))
+
+
+def online_android_java_sources() -> list[Path]:
+    """Return shared Android helper sources used by online patched APKs."""
+    helper = ANDROID_HELPER_SRC / "ScreenshotHelper.java"
+    if not helper.is_file():
+        raise FileNotFoundError(f"Android ScreenshotHelper source is missing at {helper}.")
+    return sorted(ANDROID_HELPER_SRC.rglob("*.java"))
+
+
+def patch_sakana_application_smali(
+    smali_path: Path,
+    server_class: str = "OfflineServer",
+    server_package: str = "offline",
+    method_name: str = "start",
+) -> None:
+    """Inject an embedded service's (Context)V hook into Application.onCreate()."""
     text = smali_path.read_text(encoding="utf-8")
-    hook = "    invoke-static {p0}, Lcom/tomotoru/offline/OfflineServer;->start(Landroid/content/Context;)V"
+    hook = (
+        f"    invoke-static {{p0}}, Lcom/tomotoru/{server_package}/{server_class};"
+        f"->{method_name}(Landroid/content/Context;)V"
+    )
     if hook in text:
         return
 
@@ -166,16 +197,20 @@ def _replace_smali_method(text: str, signature: str, new_body: str) -> str:
     return text[:idx] + new_body + text[end_idx:]
 
 
-def patch_sanrio_activity_smali(smali_path: Path) -> None:
+def patch_sanrio_activity_smali(
+    smali_path: Path,
+    helper_package: str = "offline",
+) -> None:
     """Delegate screenshot/storage/gallery/share methods in SanrioActivity to ScreenshotHelper."""
     text = smali_path.read_text(encoding="utf-8")
+    helper_cls = f"Lcom/tomotoru/{helper_package}/ScreenshotHelper;"
 
     text = _replace_smali_method(
         text,
         ".method public static getExternalStrageDirectory()Ljava/lang/String;",
         ".method public static getExternalStrageDirectory()Ljava/lang/String;\n"
         "    .registers 1\n\n"
-        "    invoke-static {}, Lcom/tomotoru/offline/ScreenshotHelper;->getExternalStorageDir()Ljava/lang/String;\n\n"
+        f"    invoke-static {{}}, {helper_cls}->getExternalStorageDir()Ljava/lang/String;\n\n"
         "    move-result-object v0\n\n"
         "    return-object v0\n"
         ".end method",
@@ -188,7 +223,7 @@ def patch_sanrio_activity_smali(smali_path: Path) -> None:
         "    .registers 2\n"
         "    .param p0, \"filename\"    # Ljava/lang/String;\n"
         "    .param p1, \"context\"    # Landroid/content/Context;\n\n"
-        "    invoke-static {p0, p1}, Lcom/tomotoru/offline/ScreenshotHelper;->scanPhotoGallery(Ljava/lang/String;Landroid/content/Context;)V\n\n"
+        f"    invoke-static {{p0, p1}}, {helper_cls}->scanPhotoGallery(Ljava/lang/String;Landroid/content/Context;)V\n\n"
         "    return-void\n"
         ".end method",
     )
@@ -201,7 +236,7 @@ def patch_sanrio_activity_smali(smali_path: Path) -> None:
         "    .param p0, \"filename\"    # Ljava/lang/String;\n"
         "    .param p1, \"postStr\"    # Ljava/lang/String;\n"
         "    .param p2, \"context\"    # Landroid/content/Context;\n\n"
-        "    invoke-static {p0, p1, p2}, Lcom/tomotoru/offline/ScreenshotHelper;->startExternalIntent(Ljava/lang/String;Ljava/lang/String;Landroid/content/Context;)V\n\n"
+        f"    invoke-static {{p0, p1, p2}}, {helper_cls}->startExternalIntent(Ljava/lang/String;Ljava/lang/String;Landroid/content/Context;)V\n\n"
         "    return-void\n"
         ".end method",
     )
@@ -212,7 +247,7 @@ def patch_sanrio_activity_smali(smali_path: Path) -> None:
         ".method public static sarCheckStoragePermission(Landroid/content/Context;)Z\n"
         "    .registers 2\n"
         "    .param p0, \"cont\"    # Landroid/content/Context;\n\n"
-        "    invoke-static {p0}, Lcom/tomotoru/offline/ScreenshotHelper;->checkStoragePermission(Landroid/content/Context;)Z\n\n"
+        f"    invoke-static {{p0}}, {helper_cls}->checkStoragePermission(Landroid/content/Context;)Z\n\n"
         "    move-result v0\n\n"
         "    return v0\n"
         ".end method",
@@ -221,9 +256,78 @@ def patch_sanrio_activity_smali(smali_path: Path) -> None:
     smali_path.write_text(text, encoding="utf-8")
 
 
-def inject_embedded_server_into_dex(orig_dex_bytes: bytes) -> bytes:
-    """Compile com.tomotoru.offline and merge it into the APK's classes.dex."""
-    java_files = [str(p) for p in offline_java_sources() if p.name != "StandaloneMain.java"]
+def patch_iab_helper_smali(smali_path: Path) -> bool:
+    """Patch IabHelper.startSetup() to clear mServiceConn when billing is unavailable.
+
+    Works with both baksmali hex labels (:cond_41/:cond_40) and apktool sequential
+    labels (:cond_2/:cond_1). Returns True if modified, False if already patched.
+    """
+    if not smali_path.is_file():
+        raise FileNotFoundError(f"Expected current-client Billing smali not found: {smali_path}")
+    text = smali_path.read_text(encoding="utf-8")
+    signature = ".method public startSetup(Lls/sakana/iap/IabHelper$OnIabSetupFinishedListener;)V"
+    prefix, found, after_signature = text.partition(signature + "\n")
+    method, end, suffix = after_signature.partition(".end method")
+    if not found or not end:
+        raise ValueError(f"IabHelper.startSetup not found in {smali_path}")
+
+    bind_call = (
+        "    invoke-virtual {v1, v0, v2, v3}, Landroid/content/Context;"
+        "->bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z"
+    )
+    clear_block = (
+        "    const/4 v1, 0x0\n\n"
+        "    iput-object v1, p0, Lls/sakana/iap/IabHelper;->mServiceConn:"
+        "Landroid/content/ServiceConnection;"
+    )
+    checked_bind_re = re.compile(
+        re.escape(bind_call) + r"\r?\n\r?\n    move-result v1\r?\n\r?\n    if-eqz v1, :cond_[A-Za-z0-9_]+"
+    )
+    branch_re = re.compile(
+        r"^    (:cond_[A-Za-z0-9_]+)\r?\n((?:    \.line \d+\r?\n)*)(    if-eqz p1, :cond_[A-Za-z0-9_]+\r?\n)",
+        re.MULTILINE,
+    )
+
+    if checked_bind_re.search(method) and clear_block in method:
+        return False
+
+    branch_matches = list(branch_re.finditer(method))
+    if (
+        method.count(bind_call) != 1
+        or len(branch_matches) != 1
+        or checked_bind_re.search(method)
+        or clear_block in method
+    ):
+        raise ValueError(f"Unrecognized IabHelper.startSetup instructions in {smali_path}")
+
+    match = branch_matches[0]
+    unavail_label, line_markers, guard_line = match.group(1), match.group(2), match.group(3)
+    checked_bind = f"{bind_call}\n\n    move-result v1\n\n    if-eqz v1, {unavail_label}"
+    replacement = (
+        f"    {unavail_label}\n"
+        f"{line_markers}"
+        f"{clear_block}\n\n"
+        f"{guard_line}"
+    )
+    method = method.replace(bind_call, checked_bind, 1)
+    method = branch_re.sub(lambda _: replacement, method, count=1)
+    smali_path.write_text(prefix + found + method + end + suffix, encoding="utf-8")
+    return True
+
+
+def _inject_java_sources_into_dex(
+    orig_dex_bytes: bytes,
+    java_files: list[Path],
+    package_relatives: tuple[Path, ...],
+    hooks: tuple[tuple[str, str, str], ...],
+    *,
+    screenshot_package: str,
+    compile_desc: str,
+) -> bytes:
+    """Compile, DEX, merge embedded Java packages, and apply common smali fixes."""
+    if not java_files:
+        raise FileNotFoundError(f"No Java sources found for embedded packages {package_relatives}")
+    java_file_args = [str(p) for p in java_files]
     javac_bin = _find_tool("javac")
     smali_cmd = _find_smali_command("smali")
     baksmali_cmd = _find_smali_command("baksmali")
@@ -243,7 +347,7 @@ def inject_embedded_server_into_dex(orig_dex_bytes: bytes) -> bytes:
         orig_smali_dir = work_dir / "smali_orig"
         out_dex = work_dir / "classes.dex"
 
-        # 1. Compile embedded server Java -> .class (Java 8 bytecode, Android API 23)
+        # 1. Compile embedded Java -> .class (Java 8 bytecode, Android API 23)
         _run(
             [
                 javac_bin,
@@ -255,54 +359,64 @@ def inject_embedded_server_into_dex(orig_dex_bytes: bytes) -> bytes:
                 str(android_jar),
                 "-d",
                 str(classes_dir),
-                *java_files,
+                *java_file_args,
             ],
-            f"Compiling {len(java_files)} embedded server Java files",
+            compile_desc,
         )
 
         # 2. Convert .class -> server.dex
         if dx_cmd:
             _run(
                 [*dx_cmd, "--dex", f"--output={server_dex}", str(classes_dir)],
-                "Converting embedded server classes to DEX with dx",
+                "Converting embedded classes to DEX with dx",
             )
         else:
             dex_dir = work_dir / "d8"
             dex_dir.mkdir()
             class_files = [str(p) for p in sorted(classes_dir.rglob("*.class"))]
             _run([*d8_cmd, "--min-api", "23", "--output", str(dex_dir), *class_files],
-                 "Converting embedded server classes to DEX with d8")
+                 "Converting embedded classes to DEX with d8")
             shutil.copy2(dex_dir / "classes.dex", server_dex)
 
         # 3. Disassemble server.dex and original classes.dex
         orig_dex.write_bytes(orig_dex_bytes)
         _run(
             [*baksmali_cmd, "d", str(server_dex), "-o", str(server_smali_dir)],
-            "Disassembling embedded server DEX",
+            "Disassembling embedded DEX",
         )
         _run(
             [*baksmali_cmd, "d", str(orig_dex), "-o", str(orig_smali_dir)],
             "Disassembling original APK classes.dex",
         )
 
-        # 4. Merge com/tomotoru/offline smali into orig_smali_dir
-        src_pkg = server_smali_dir / "com" / "tomotoru" / "offline"
-        dst_pkg = orig_smali_dir / "com" / "tomotoru" / "offline"
-        if dst_pkg.exists():
-            shutil.rmtree(dst_pkg)
-        shutil.copytree(src_pkg, dst_pkg)
+        # 4. Merge the selected com/tomotoru packages into orig_smali_dir.
+        for package_relative in package_relatives:
+            src_pkg = server_smali_dir / "com" / "tomotoru" / package_relative
+            dst_pkg = orig_smali_dir / "com" / "tomotoru" / package_relative
+            if dst_pkg.exists():
+                shutil.rmtree(dst_pkg)
+            shutil.copytree(src_pkg, dst_pkg)
 
-        # 5. Hook SakanaApplication.onCreate() and SanrioActivity screenshot helpers
+        # 5. Hook SakanaApplication.onCreate(), SanrioActivity screenshot helpers,
+        # and IabHelper unavailable-billing fix.
         app_smali = orig_smali_dir / "ls" / "sakana" / "SakanaApplication.smali"
         if not app_smali.is_file():
             raise FileNotFoundError(f"SakanaApplication.smali not found at {app_smali}")
-        patch_sakana_application_smali(app_smali)
-        print("  > Hooked ls.sakana.SakanaApplication.onCreate() -> OfflineServer.start(this)")
+        for pkg, cls, method in reversed(hooks):
+            patch_sakana_application_smali(app_smali, cls, pkg, method)
+            print(f"  > Hooked ls.sakana.SakanaApplication.onCreate() -> {cls}.{method}(this)")
 
         act_smali = orig_smali_dir / "com" / "cyberstep" / "sanriocharacters" / "SanrioActivity.smali"
         if act_smali.is_file():
-            patch_sanrio_activity_smali(act_smali)
-            print("  > Patched SanrioActivity screenshot/gallery/share methods -> ScreenshotHelper")
+            patch_sanrio_activity_smali(act_smali, helper_package=screenshot_package)
+            print(
+                "  > Patched SanrioActivity screenshot/gallery/share methods -> "
+                f"com.tomotoru.{screenshot_package}.ScreenshotHelper"
+            )
+
+        iab_smali = orig_smali_dir / "ls" / "sakana" / "iap" / "IabHelper.smali"
+        if patch_iab_helper_smali(iab_smali):
+            print("  > Patched ls.sakana.iap.IabHelper.startSetup() -> clear mServiceConn when unavailable")
 
         # 6. Reassemble merged classes.dex
         _run(
@@ -312,3 +426,42 @@ def inject_embedded_server_into_dex(orig_dex_bytes: bytes) -> bytes:
         return out_dex.read_bytes()
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def inject_embedded_server_into_dex(orig_dex_bytes: bytes) -> bytes:
+    """Compile com.tomotoru.offline and merge it into the APK's classes.dex."""
+    java_files = [p for p in offline_java_sources() if p.name != "StandaloneMain.java"]
+    return _inject_java_sources_into_dex(
+        orig_dex_bytes,
+        java_files,
+        (Path("offline"),),
+        (("offline", "OfflineServer", "start"),),
+        screenshot_package="offline",
+        compile_desc=f"Compiling {len(java_files)} embedded server Java files",
+    )
+
+
+def inject_online_relay_into_dex(orig_dex_bytes: bytes) -> bytes:
+    """Compile com.tomotoru.relay + ScreenshotHelper and merge them into classes.dex."""
+    java_files = online_relay_java_sources() + online_android_java_sources()
+    return _inject_java_sources_into_dex(
+        orig_dex_bytes,
+        java_files,
+        (Path("relay"), Path("android")),
+        (("android", "ScreenshotHelper", "init"), ("relay", "OnlineRelay", "start")),
+        screenshot_package="android",
+        compile_desc=f"Compiling {len(java_files)} embedded HTTPS relay and Android helper Java files",
+    )
+
+
+def patch_online_apk_dex(orig_dex_bytes: bytes) -> bytes:
+    """Apply ScreenshotHelper and IabHelper compatibility fixes to online APKs."""
+    java_files = online_android_java_sources()
+    return _inject_java_sources_into_dex(
+        orig_dex_bytes,
+        java_files,
+        (Path("android"),),
+        (("android", "ScreenshotHelper", "init"),),
+        screenshot_package="android",
+        compile_desc=f"Compiling {len(java_files)} Android helper Java files",
+    )

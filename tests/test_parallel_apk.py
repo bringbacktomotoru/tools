@@ -1,6 +1,10 @@
 from pathlib import Path
 
-from tools.android.parallel_apk import rewrite_hardcoded_ids, rewrite_manifest
+from tools.android.parallel_apk import (
+    patch_unavailable_billing_smali,
+    rewrite_hardcoded_ids,
+    rewrite_manifest,
+)
 
 
 def test_manifest_rewrite_isolates_package_and_authority(tmp_path: Path) -> None:
@@ -67,3 +71,32 @@ def test_hardcoded_ids_rewritten_without_renaming_class_descriptors(
     )
     assert '"com.cyberstep.sanriocharacters.smoketest"' in result
     assert '"com.cyberstep.sanriocharacters.smoketest.fileprovider"' in result
+
+
+def test_unavailable_billing_clears_connection_before_listener(tmp_path: Path) -> None:
+    smali = tmp_path / "smali" / "ls" / "sakana" / "iap" / "IabHelper.smali"
+    smali.parent.mkdir(parents=True)
+    smali.write_text(
+            ".method public startSetup(Lls/sakana/iap/IabHelper$OnIabSetupFinishedListener;)V\n"
+            "    invoke-virtual {v1, v0, v2, v3}, Landroid/content/Context;->bindService(Landroid/content/Intent;Landroid/content/ServiceConnection;I)Z\n\n"
+            "    :cond_1\n"
+            "    return-void\n\n"
+        "    :cond_2\n"
+        "    if-eqz p1, :cond_1\n\n"
+        "    .line 274\n"
+        "    new-instance v1, Lls/sakana/iap/IabResult;\n"
+        "    invoke-interface {p1, v1}, Lls/sakana/iap/IabHelper$OnIabSetupFinishedListener;->onIabSetupFinished(Lls/sakana/iap/IabResult;)V\n"
+        ".end method\n", encoding="utf-8"
+    )
+
+    assert patch_unavailable_billing_smali(tmp_path) is True
+    patched = smali.read_text(encoding="utf-8")
+    clear = (
+        "    :cond_2\n"
+        "    const/4 v1, 0x0\n\n"
+        "    iput-object v1, p0, Lls/sakana/iap/IabHelper;->mServiceConn:Landroid/content/ServiceConnection;\n\n"
+        "    if-eqz p1, :cond_1\n"
+    )
+    assert clear in patched
+    assert patched.index("iput-object v1, p0, Lls/sakana/iap/IabHelper;->mServiceConn") < patched.index("onIabSetupFinished")
+    assert patch_unavailable_billing_smali(tmp_path) is False

@@ -16,6 +16,8 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from tools.android.embed_server import patch_iab_helper_smali
+
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 ANDROID = f"{{{ANDROID_NS}}}"
 CLASS_ATTRIBUTES = ("name", "targetActivity", "parentActivityName")
@@ -144,6 +146,15 @@ def rewrite_hardcoded_ids(decoded: Path, old_package: str, new_package: str) -> 
     return changed
 
 
+def patch_unavailable_billing_smali(decoded: Path) -> bool:
+    """Patch this client version's IabHelper.startSetup unavailable branch.
+
+    The startSetup method must clear mServiceConn after either a false bindService
+    result or no matching billing service, before reporting failure to its listener.
+    """
+    return patch_iab_helper_smali(decoded / "smali" / "ls" / "sakana" / "iap" / "IabHelper.smali")
+
+
 def _find_apktool(explicit: str | None) -> list[str]:
     if explicit:
         path = Path(explicit)
@@ -184,6 +195,7 @@ def build_parallel_apk(
     ks_pass: str = "android",
     key_pass: str = "android",
     alias: str = "tomotoru",
+    fix_unavailable_billing: bool = False,
 ) -> None:
     source_apk = source_apk.resolve()
     output_apk = output_apk.resolve()
@@ -207,6 +219,7 @@ def build_parallel_apk(
             decoded / "AndroidManifest.xml", package
         )
         literal_changes = rewrite_hardcoded_ids(decoded, old_package, package)
+        billing_fix = patch_unavailable_billing_smali(decoded) if fix_unavailable_billing else False
         _run(apktool_cmd + ["b", str(decoded), "-o", str(unsigned)])
 
         # aapt's package dump is an independent check of the built manifest.
@@ -281,6 +294,8 @@ def build_parallel_apk(
         print(f"Preserved component class names: {len(classes)}")
         print(f"Provider authority changes: {authorities}")
         print(f"Updated hardcoded package-ID literals in decoded XML/DEX: {literal_changes}")
+        if fix_unavailable_billing:
+            print(f"Applied unavailable-Billing bind cleanup: {billing_fix}")
         if hardcoded:
             output_apk.unlink(missing_ok=True)
             raise RuntimeError(
@@ -317,6 +332,10 @@ def main() -> None:
         ),
     )
     parser.add_argument("--keystore", type=Path)
+    parser.add_argument(
+        "--fix-unavailable-billing", action="store_true",
+        help="Opt-in v1.0.4 IabHelper fix: clear failed ServiceConnection before callback",
+    )
     parser.add_argument("--ks-pass", default=os.environ.get("SIGNING_KS_PASS", "android"))
     parser.add_argument("--key-pass", default=os.environ.get("SIGNING_KEY_PASS", "android"))
     parser.add_argument("--ks-alias", default=os.environ.get("SIGNING_KEY_ALIAS", "tomotoru"))
@@ -333,6 +352,7 @@ def main() -> None:
         ks_pass=args.ks_pass,
         key_pass=args.key_pass,
         alias=args.ks_alias,
+        fix_unavailable_billing=args.fix_unavailable_billing,
     )
 
 

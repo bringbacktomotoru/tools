@@ -65,6 +65,12 @@ python -m tools.android.parallel_apk `
   --keystore .cache\tomotoru-parallel-test.keystore
 ```
 
+For an APK that needs the known Billing setup workaround, add
+`--fix-unavailable-billing` to the command. This opt-in v1.0.4-only smali patch
+clears the failed/unavailable `ServiceConnection` before the setup callback; it
+keeps Billing and online functionality enabled. The tool rejects unexpected
+`IabHelper.startSetup()` shapes rather than applying a broad exception handler.
+
 Keep the local keystore private and reuse it for subsequent candidate updates.
 The default local test-key passwords are `android`; override them as appropriate.
 The source builder's `tomoffline` submodule is not needed when starting from an

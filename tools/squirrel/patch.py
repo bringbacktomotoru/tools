@@ -4,16 +4,23 @@ Runtime compatibility fixes apply to normal and test builds. Test builds additio
 enable selected /app_kitty/report telemetry:
 
   - 114.sk         : Live stack-trace reporting in UserData.load() and changeSceneBody()
+  - 126.sk         : Guard SanrioGameScene parentbone.parts dereference when parented without bone
   - 129.sk         : Live stack-trace reporting in TitleScene._pressedStart()
   - 130.sk         : Guard missing furniture/delivery scripts, hide missing hands, and skip missing shadows
+  - 152.sk         : Guard connectObject/disconnectObject/spin_bone when fallback furniture lacks target bone
+  - 249.sk         : Guard CharaActionListFactory.createApproachFurnitureActionList against null sk3d.motion
+  - 256.sk         : Guard ARCharaModel._createApproachFurnitureActionList against null sk3d.motion
+  - 258.sk         : Guard ARFurnitureModel bone/motion.parts lookups against missing fallback bones
+  - 262.sk         : Guard FurnitureModel bone/motion.parts lookups and clamp min raytest hitbox size for small non-rug furniture
   - 288.sk         : Test-only logging of furniture appeal-balloon types at creation
+  - 308.sk         : Guard TutorialLayer.focusModel parentbone.parts dereference when parented without bone
   - 383.sk         : Test-only tutorial furniture-balloon wait diagnostics
   - 158.sk         : SoundManagerKitty alternating BGM01/BGM02 fallback and character voice fallback
   - 194.sk         : Disable AR (ENABLE_AR <- false) to avoid libsksmartar.so segfault on Android 12+
   - 267.sk         : Guard StageObject.setEffectScript(null) against missing effect resources
   - 270.sk         : Smart category/character fallbacks for missing CDN /image/icon/* and /dl/* assets
   - 384.sk         : Fix HomeUI.movePanel early-return + try/catch MOVEPANEL_ERR + guaranteed setEventStopper(false)
-  - SK3DObject.sk  : Smart character-face, furniture-prop, and shadow fallbacks for missing CDN .pm models
+  - SK3DObject.sk  : Smart character-face, furniture-prop, and shadow fallbacks for missing CDN .pm models, plus null-bones guard in findBone()
 """
 
 from __future__ import annotations
@@ -682,16 +689,240 @@ def patch_homeui_eventstopper(sk_bytes: bytes) -> tuple[bytes, int]:
     return encode_sk(src), patches
 
 
+def _apply_replacements(src: str, pairs: tuple[tuple[str, str], ...]) -> tuple[str, int]:
+    """Apply exact once-per-anchor string replacements, returning (updated_src, count)."""
+    patches = 0
+    for target, repl in pairs:
+        if target in src:
+            src = src.replace(target, repl, 1)
+            patches += 1
+    return src, patches
+
+
+_APPROACH_MOTION_PARTS_PAIR = (
+    (
+        "      local sk3d = furniture_model.obj.sk3d;\n"
+        "      local parts = null;\n"
+        "      foreach (k, val in sk3d.motion.parts) {\n"
+        "        if (val.name != target_bone) continue;\n"
+        "        parts = val;\n"
+        "        break;\n"
+        "      }"
+    ),
+    (
+        "      local sk3d = furniture_model.obj.sk3d;\n"
+        "      local parts = null;\n"
+        "      if (sk3d && sk3d.motion && sk3d.motion.parts) {\n"
+        "        foreach (k, val in sk3d.motion.parts) {\n"
+        "          if (val.name != target_bone) continue;\n"
+        "          parts = val;\n"
+        "          break;\n"
+        "        }\n"
+        "      }"
+    ),
+)
+
+_FURNITURE_USE_POS_PARTS_PAIR = (
+    (
+        '    if ("bone" in _pos_data) {\n'
+        "      local parts = null;\n"
+        "      foreach (v, val in this.obj.sk3d.motion.parts) {\n"
+        "        if (val.name != bone) continue;\n"
+        "        parts = val;\n"
+        "        break;\n"
+        "      }"
+    ),
+    (
+        '    if ("bone" in _pos_data) {\n'
+        "      local parts = null;\n"
+        "      if (this.obj && this.obj.sk3d && this.obj.sk3d.motion && this.obj.sk3d.motion.parts) {\n"
+        "        foreach (v, val in this.obj.sk3d.motion.parts) {\n"
+        "          if (val.name != bone) continue;\n"
+        "          parts = val;\n"
+        "          break;\n"
+        "        }\n"
+        "      }"
+    ),
+)
+
+_FURNITURE_END_POS_BONE_PAIR = (
+    (
+        "    if (bone) {\n"
+        "      local _sk3d = this.obj.sk3d;\n"
+        "      local _b = _sk3d.findBone(bone);\n"
+        "      local p0 = _b.parts.bindpose;\n"
+        "      v_1.set(p0[12], 0, p0[14]).transform0(_sk3d.gmat);\n"
+        "\n"
+        "      _dist_y = p0[13] * -1;\n"
+        "    }"
+    ),
+    (
+        "    if (bone) {\n"
+        "      local _sk3d = this.obj.sk3d;\n"
+        "      local _b = _sk3d ? _sk3d.findBone(bone) : null;\n"
+        "      if (_b && _b.parts) {\n"
+        "        local p0 = _b.parts.bindpose;\n"
+        "        v_1.set(p0[12], 0, p0[14]).transform0(_sk3d.gmat);\n"
+        "\n"
+        "        _dist_y = p0[13] * -1;\n"
+        "      }\n"
+        "    }"
+    ),
+)
+
+_FURNITURE_BONE_PATCH_TABLE: dict[str, tuple[tuple[str, str], ...]] = {
+    "126": (
+        (
+            "      if (sk3d.parent) {\n"
+            "        local bone = sk3d.parentbone;\n"
+            "        local p0 = bone.parts.bindpose;",
+            "      if (sk3d.parent && sk3d.parentbone && sk3d.parentbone.parts) {\n"
+            "        local bone = sk3d.parentbone;\n"
+            "        local p0 = bone.parts.bindpose;",
+        ),
+    ),
+    "152": (
+        (
+            "      local bone = o.findBone(name);\n"
+            "      if (!bone) {",
+            "      local bone = o.findBone(name);\n"
+            "      if (!bone || !bone.parts) {",
+        ),
+        (
+            '  function connectObject(fm, time = 5000, bone = "chara1") {\n'
+            "    if (this.sk3d.parent) return;",
+            '  function connectObject(fm, time = 5000, bone = "chara1") {\n'
+            "    if (this.sk3d.parent) return { pos = { x = 0, y = 0, z = 0 }, head = 0 };",
+        ),
+        (
+            "    local _b = f_sk3d.findBone(bone);\n"
+            "    if (!_b) return;",
+            "    local _b = f_sk3d ? f_sk3d.findBone(bone) : null;\n"
+            "    if (!_b || !_b.parts) return { pos = { x = 0, y = 0, z = 0 }, head = 0 };",
+        ),
+        (
+            "    local f_sk3d = this.sk3d.parent;\n"
+            "    local _b = this.sk3d.parentbone;\n"
+            "    local p0 = _b.parts.bindpose;\n"
+            "    v_1.set(p0[12], p0[13], p0[14]).transform0(f_sk3d.gmat);",
+            "    local f_sk3d = this.sk3d.parent;\n"
+            "    local _b = this.sk3d.parentbone;\n"
+            "    if (_b && _b.parts) {\n"
+            "      local p0 = _b.parts.bindpose;\n"
+            "      v_1.set(p0[12], p0[13], p0[14]).transform0(f_sk3d.gmat);\n"
+            "    } else {\n"
+            "      v_1.set(0, 0, 0);\n"
+            "    }",
+        ),
+    ),
+    "249": (_APPROACH_MOTION_PARTS_PAIR,),
+    "256": (_APPROACH_MOTION_PARTS_PAIR,),
+    "258": (
+        (
+            "      local f_sk3d = chara_model.sk3d.parent;\n"
+            "      if (!f_sk3d) continue;\n"
+            "      local _b = chara_model.sk3d.parentbone;\n"
+            "      local p0 = _b.parts.bindpose;\n"
+            "      local _v = Vector3D(p0[12], p0[13], p0[14]).transform0(f_sk3d.gmat);",
+            "      local f_sk3d = chara_model.sk3d.parent;\n"
+            "      if (!f_sk3d) continue;\n"
+            "      local _b = chara_model.sk3d.parentbone;\n"
+            "      local _v = Vector3D(0, 0, 0);\n"
+            "      if (_b && _b.parts) {\n"
+            "        local p0 = _b.parts.bindpose;\n"
+            "        _v = Vector3D(p0[12], p0[13], p0[14]).transform0(f_sk3d.gmat);\n"
+            "      }",
+        ),
+        _FURNITURE_END_POS_BONE_PAIR,
+        _FURNITURE_USE_POS_PARTS_PAIR,
+    ),
+    "262": (
+        _FURNITURE_USE_POS_PARTS_PAIR,
+        _FURNITURE_END_POS_BONE_PAIR,
+    ),
+    "308": (
+        (
+            "    if (sk3d.parent) {\n"
+            "      local bone = sk3d.parentbone;\n"
+            "      local p0 = bone.parts.bindpose;",
+            "    if (sk3d.parent && sk3d.parentbone && sk3d.parentbone.parts) {\n"
+            "      local bone = sk3d.parentbone;\n"
+            "      local p0 = bone.parts.bindpose;",
+        ),
+    ),
+}
+
+
+def patch_furniture_bone_guards(entity_name: str, sk_bytes: bytes) -> tuple[bytes, int]:
+    """Guard bone/motion.parts lookups so fallback .pm models without skeletons never freeze characters."""
+    if sk_bytes[:2] != b"\xfa\xfa" or entity_name not in _FURNITURE_BONE_PATCH_TABLE:
+        return sk_bytes, 0
+
+    src = _decompile_sk_bytes(sk_bytes)
+    src, patches = _apply_replacements(src, _FURNITURE_BONE_PATCH_TABLE[entity_name])
+    if patches == 0:
+        return sk_bytes, 0
+
+    return encode_sk(src), patches
+
+
+_FURNITURE_PM_FALLBACK_DEFAULT = "/res/goods/goods_1/flower.pm"
+
+_FURNITURE_PM_FALLBACK_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "/res/goods/goods_1/flower.pm",
+        ("plant", "foliage", "flower", "tree", "pot", "garden", "bush"),
+    ),
+    (
+        "/res/goods/mv/table_mv.pm",
+        (
+            "table", "desk", "dining", "chair", "sofa", "bench", "stool", "bed",
+            "counter", "dresser", "cabinet", "chest", "shelf", "rack", "stand",
+            "piano", "organ", "kitchen", "tv",
+        ),
+    ),
+    (
+        "/res/goods/goods_1/balloon.pm",
+        ("balloon", "lamp", "light", "clock", "arch", "mirror", "doll", "plush", "ornament", "vase"),
+    ),
+    (
+        "/res/goods/goods_1/wateringcan.pm",
+        ("water", "kettle", "teapot", "fountain", "bath", "sink"),
+    ),
+    (
+        "/res/goods/goods_1/book_diary.pm",
+        ("book", "diary", "magazine", "rug", "mat", "carpet"),
+    ),
+    (
+        "/res/goods/goods_1/applepie_tray.pm",
+        (
+            "cup", "mug", "drink", "tea", "juice", "cocktail",
+            "food", "cake", "pie", "cookie", "plate", "tray", "dish",
+        ),
+    ),
+)
+
+
+def _build_furniture_pm_rules_sq() -> str:
+    """Serialize _FURNITURE_PM_FALLBACK_RULES as a Squirrel array literal."""
+    rows = []
+    for target_pm, keywords in _FURNITURE_PM_FALLBACK_RULES:
+        kw_list = ", ".join(f'"{kw}"' for kw in keywords)
+        rows.append(f'            ["{target_pm}", [{kw_list}]]')
+    return "[\n" + ",\n".join(rows) + "\n          ]"
+
+
 def patch_missing_pm_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
-    """Patch SK3DObject.sk (in main.sxr) with smart Sanrio character, furniture, and shadow .pm fallbacks."""
+    """Patch SK3DObject.sk (in main.sxr) with smart Sanrio character, furniture, and shadow .pm fallbacks
+    and guard findBone() against null bones on static fallback meshes."""
     if sk_bytes[:2] != b"\xfa\xfa":
         return sk_bytes, 0
 
     src = _decompile_sk_bytes(sk_bytes)
-    if 'src.endsWith(".pm")' in src:
-        return sk_bytes, 0
+    patches = 0
 
     target = '      if (!r) throw Exception("source path not found : " <+ src);'
+    rules_sq = _build_furniture_pm_rules_sq()
     repl = (
         '      if (!r && src.endsWith(".pm")) {\n'
         '        local _fb = "/res/facial/kitty_face.pm";\n'
@@ -704,19 +935,20 @@ def patch_missing_pm_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
         "            }\n"
         "          }\n"
         '        } else if (src.indexOf("/furniture/") >= 0) {\n'
-        '          _fb = "/res/goods/goods_1/flower.pm";\n'
-        '          if (src.indexOf("table") >= 0 || src.indexOf("desk") >= 0 || src.indexOf("dining") >= 0) {\n'
-        '            _fb = "/res/goods/mv/table_mv.pm";\n'
-        '          } else if (src.indexOf("book") >= 0 || src.indexOf("shelf") >= 0) {\n'
-        '            _fb = "/res/goods/goods_1/book.pm";\n'
-        '          } else if (src.indexOf("sewing") >= 0 || src.indexOf("machine") >= 0) {\n'
-        '            _fb = "/res/goods/goods_1/sewingmachine_cloth_good.pm";\n'
-        '          } else if (src.indexOf("balloon") >= 0 || src.indexOf("swing") >= 0 || src.indexOf("trampoline") >= 0) {\n'
-        '            _fb = "/res/goods/goods_1/balloon.pm";\n'
-        '          } else if (src.indexOf("pie") >= 0 || src.indexOf("cake") >= 0 || src.indexOf("tea") >= 0 || src.indexOf("cafe") >= 0 || src.indexOf("kitchen") >= 0 || src.indexOf("cup") >= 0) {\n'
-        '            _fb = "/res/goods/goods_1/applepie_tray.pm";\n'
-        '          } else if (src.indexOf("music") >= 0 || src.indexOf("piano") >= 0 || src.indexOf("tambourine") >= 0) {\n'
-        '            _fb = "/res/goods/goods_1/tambourine.pm";\n'
+        f'          _fb = "{_FURNITURE_PM_FALLBACK_DEFAULT}";\n'
+        '          local _sl = src.lastIndexOf("/");\n'
+        '          local _fn = (_sl >= 0 ? src.substring(_sl + 1) : src).toLowerCase();\n'
+        f"          local _rules = {rules_sq};\n"
+        "          local _hit = false;\n"
+        "          foreach (_rule in _rules) {\n"
+        "            foreach (_kw in _rule[1]) {\n"
+        '              if (_fn.indexOf(_kw) >= 0 && !(_kw == "pot" && _fn.indexOf("teapot") >= 0)) {\n'
+        "                _fb = _rule[0];\n"
+        "                _hit = true;\n"
+        "                break;\n"
+        "              }\n"
+        "            }\n"
+        "            if (_hit) break;\n"
         "          }\n"
         '        } else if (src.indexOf("/shadow/") >= 0) {\n'
         '          _fb = "/efx/furniture_select/plane_1010.pm";\n'
@@ -725,10 +957,75 @@ def patch_missing_pm_fallback(sk_bytes: bytes) -> tuple[bytes, int]:
         "      }\n"
         '      if (!r) throw Exception("source path not found : " <+ src);'
     )
-    if target not in src:
+    if 'src.endsWith(".pm")' not in src and target in src:
+        src = src.replace(target, repl, 1)
+        patches += 1
+
+    target_findbone = (
+        "  function findBone(name) {\n"
+        "    if (typeof(name) == SS_INTEGER) {"
+    )
+    repl_findbone = (
+        "  function findBone(name) {\n"
+        "    if (!bones) return null;\n"
+        "    if (typeof(name) == SS_INTEGER) {"
+    )
+    if target_findbone in src:
+        src = src.replace(target_findbone, repl_findbone, 1)
+        patches += 1
+
+    if patches == 0:
         return sk_bytes, 0
 
-    return encode_sk(src.replace(target, repl, 1)), 1
+    return encode_sk(src), patches
+
+
+def patch_furniture_hitbox_min_size(sk_bytes: bytes) -> tuple[bytes, int]:
+    """Clamp minimum FurnitureModel b3body raytest hitbox half-extents for small non-rug furniture.
+
+    Small props like Pink Cafe Plant (10806, `foliageplants_1.pm`, y in [0.0, 0.796]) sit just
+    below TutorialLayer.focusModel's spotlight ring (`y + 0.8`), so clamping non-overlaid
+    furniture hitboxes to at least (0.5, 0.6, 0.5) with center y >= 0.6 ensures taps on the
+    pot or spotlight ring reliably hit `b3world.rayTest` while keeping flat rugs (`isOverlaid()`)
+    unchanged so they cannot swallow floor taps.
+    """
+    if sk_bytes[:2] != b"\xfa\xfa":
+        return sk_bytes, 0
+
+    src = _decompile_sk_bytes(sk_bytes)
+    pairs = (
+        (
+            "  function _createB3body() {\n"
+            "    local _bnd = this.obj.sk3d.bnd;\n"
+            "    local pm = ::PrimitiveMeshes.createBox(_bnd.r, _bnd.s, _bnd.t);",
+            "  function _createB3body() {\n"
+            "    local _bnd = this.obj.sk3d.bnd;\n"
+            "    local _is_rug = this.furniture_setting && this.furniture_setting.isOverlaid();\n"
+            "    local _hx = (!_is_rug && _bnd.r < 0.5) ? 0.5 : _bnd.r;\n"
+            "    local _hy = (!_is_rug && _bnd.s < 0.6) ? 0.6 : _bnd.s;\n"
+            "    local _hz = (!_is_rug && _bnd.t < 0.5) ? 0.5 : _bnd.t;\n"
+            "    local pm = ::PrimitiveMeshes.createBox(_hx, _hy, _hz);",
+        ),
+        (
+            "  function _updateB3body() {\n"
+            "    local _pos = this.obj.sk3d.pos;\n"
+            "    local _bnd = this.obj.sk3d.bnd;\n"
+            "\n"
+            "    b3body.setTransform(Matrix.fromTranslate(_pos.x + _bnd.x, _pos.y + _bnd.y, _pos.z + _bnd.z).rotate(this.angle * Math.DTOR, 0, 0));",
+            "  function _updateB3body() {\n"
+            "    local _pos = this.obj.sk3d.pos;\n"
+            "    local _bnd = this.obj.sk3d.bnd;\n"
+            "    local _is_rug = this.furniture_setting && this.furniture_setting.isOverlaid();\n"
+            "    local _cy = (!_is_rug && _bnd.s < 0.6 && _bnd.y < 0.6) ? 0.6 : _bnd.y;\n"
+            "\n"
+            "    b3body.setTransform(Matrix.fromTranslate(_pos.x + _bnd.x, _pos.y + _cy, _pos.z + _bnd.z).rotate(this.angle * Math.DTOR, 0, 0));",
+        ),
+    )
+    src, patches = _apply_replacements(src, pairs)
+    if patches == 0:
+        return sk_bytes, 0
+
+    return encode_sk(src), patches
 
 
 def apply_debug_patch(
@@ -751,6 +1048,17 @@ def apply_debug_patch(
         patched, count = patch_debug_hooks(entity_name, sk_bytes)
         if count > 0:
             return patched, f"Injected {count} live error hook(s) into {entity_name}.sk"
+    elif entity_name in _FURNITURE_BONE_PATCH_TABLE:
+        patched, count = patch_furniture_bone_guards(entity_name, sk_bytes)
+        descriptions = []
+        if count > 0:
+            descriptions.append(f"Guarded {count} furniture bone/parts lookup(s) in {entity_name}.sk")
+        if entity_name == "262":
+            patched, hitbox_count = patch_furniture_hitbox_min_size(patched)
+            if hitbox_count > 0:
+                descriptions.append(f"Clamped min raytest hitbox size ({hitbox_count}) in 262.sk")
+        if descriptions:
+            return patched, "; ".join(descriptions)
     elif entity_name == "130":
         patched, count = patch_missing_furniture_script(sk_bytes)
         if count > 0:
@@ -794,6 +1102,6 @@ def apply_debug_patch(
     elif entity_name == "SK3DObject.sk":
         patched, count = patch_missing_pm_fallback(sk_bytes)
         if count > 0:
-            return patched, f"Injected {count} missing-3D-model fallback(s) into SK3DObject.sk"
+            return patched, f"Injected {count} missing-3D-model fallback/findBone guard(s) into SK3DObject.sk"
 
     return sk_bytes, None

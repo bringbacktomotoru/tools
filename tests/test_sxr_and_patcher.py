@@ -23,7 +23,11 @@ from tools.build.build_apk import (
     patch_sk_strings,
     patch_sxr_bundle,
 )
-from tools.squirrel.patch import apply_debug_patch
+from tools.squirrel.patch import (
+    apply_debug_patch,
+    patch_furniture_hitbox_min_size,
+    patch_missing_pm_fallback,
+)
 from tools.squirrel.sk_encoder import encode_sk
 from tools.squirrel.sk_decompiler import Decompiler
 from tools.squirrel.sk_parser import parse_func_data, parse_header
@@ -325,13 +329,19 @@ def test_debug_mode_applies_all_debug_patches_and_roundtrips(tmp_path):
     src_421 = _decompile_sk(_read_sxr_entity(dst_1, "421"))
     assert "printexception(ex);" in src_421
 
-    # 8. SK3DObject.sk: smart missing .pm fallback
+    # 8. SK3DObject.sk: smart missing .pm fallback + findBone null-bones guard
     src_sk3d = _decompile_sk(_read_sxr_entity(dst_main, "SK3DObject.sk"))
     assert "/res/goods/goods_1/flower.pm" in src_sk3d
     assert "/res/goods/mv/table_mv.pm" in src_sk3d
+    assert "/res/goods/goods_1/balloon.pm" in src_sk3d
+    assert "/res/goods/goods_1/wateringcan.pm" in src_sk3d
+    assert "/res/goods/goods_1/book_diary.pm" in src_sk3d
+    assert "/res/goods/goods_1/applepie_tray.pm" in src_sk3d
     assert "/res/facial/kitty_face.pm" in src_sk3d
     assert "/efx/furniture_select/plane_1010.pm" in src_sk3d
     assert "/res/clothes/" in src_sk3d
+    assert "lastIndexOf(\"/\")" in src_sk3d
+    assert "if (!bones) return null;" in src_sk3d
 
 
 def test_apply_debug_patch_ignores_unknown_and_non_sk():
@@ -475,17 +485,59 @@ def test_tutorial_furniture_diagnostic_real_entity_383_is_atomic_test_only_and_i
 
 
 def test_curated_assets_present_and_compact():
-    """Verify all curated Sanrio/UI PNGs exist, have valid PNG headers, and stay compact."""
+    """Verify all curated Sanrio/UI PNGs, character/costume, and furniture assets are valid and compact."""
     import struct
 
     entities = load_curated_entities(CURATED_ASSETS_DIR)
-    assert len(entities) >= 80
+    assert len(entities) == 344
     paths = {vp for vp, _ in entities}
 
     # All 11 Sanrio characters + default_icon + diary + slot
     for key in ("kitty", "mymelo", "lala", "mell", "ribon", "purin", "cinnamon", "kiki", "pocha", "keroppi", "mello"):
         assert f"/project/image/icon/character/ss_chara_icon/icon_{key}.png" in paths
+        assert f"/project/res/clothes/default/tex/{key}.png" in paths
+        assert f"/project/res/clothes/default/{key}.pm" in paths
+        assert f"/project/res/clothes/default/{key}.mdl" in paths
+        assert f"/project/res/hand/{key}/paR.pm" in paths
+        assert f"/project/res/hand/{key}/paR.mdl" in paths
+        assert f"/project/res/hand/{key}/paL.pm" in paths
+        assert f"/project/res/hand/{key}/paL.mdl" in paths
     assert "/project/image/icon/character/ss_chara_icon/default_icon.png" in paths
+
+    # Every alternate costume texture has matching .pm and .mdl in the same directory
+    alt_tex_paths = [
+        vp for vp in paths
+        if vp.startswith("/project/res/clothes/")
+        and not vp.startswith("/project/res/clothes/default/")
+        and vp.endswith(".png")
+    ]
+    assert len(alt_tex_paths) == 19
+    for vp in alt_tex_paths:
+        # /project/res/clothes/<folder>/tex/<key>[_<variant>].png -> <folder>/<key>.{pm,mdl}
+        folder = vp.rsplit("/tex/", 1)[0]
+        tex_stem = vp.rsplit("/", 1)[1][:-4]
+        key = tex_stem.split("_", 1)[0]
+        assert f"{folder}/{key}.pm" in paths, f"Missing .pm for {vp}"
+        assert f"{folder}/{key}.mdl" in paths, f"Missing .mdl for {vp}"
+
+    # All 25 priority furniture 3D models have matching .pm, .mdl, and tex/<stem>.png
+    furn_pm_paths = sorted(
+        vp for vp in paths if vp.startswith("/project/res/furniture/") and vp.endswith(".pm")
+    )
+    assert len(furn_pm_paths) == 25
+    for vp in furn_pm_paths:
+        stem = vp.rsplit("/", 1)[1][:-3]
+        folder = vp.rsplit("/", 1)[0]
+        assert f"{folder}/{stem}.mdl" in paths, f"Missing .mdl for {vp}"
+        assert f"{folder}/tex/{stem}.png" in paths, f"Missing texture for {vp}"
+
+    # Matching 25 numbered furniture icons + 20 category fallback icons
+    furn_icon_paths = [
+        vp for vp in paths if vp.startswith("/project/image/icon/furniture/") and vp.endswith(".png")
+    ]
+    assert len(furn_icon_paths) == 45
+    assert sum(1 for vp in furn_icon_paths if vp.rsplit("/", 1)[1].startswith("cat_")) == 20
+    assert sum(1 for vp in furn_icon_paths if not vp.rsplit("/", 1)[1].startswith("cat_")) == 25
 
     for cid in (1, 2, 3, 4, 7, 101, 102, 103, 104, 105, 107):
         assert f"/project/image/icon/chara_diary/chara_diary/{cid}.png" in paths
@@ -498,16 +550,44 @@ def test_curated_assets_present_and_compact():
     assert "/project/image/icon/gacha/gacha_image_aurora.png" in paths
     assert "/project/image/icon/gacha/gacha_image_happiness.png" in paths
     assert "/project/image/icon/gacha/gacha_image.png" in paths
-    assert "/project/dl/panelmission/default_piece.png" in paths
 
+    # Panel Mission 100–102 + default_piece + UI branding PNGs
+    assert "/project/dl/panelmission/default_piece.png" in paths
+    assert "/project/dl/panelmission/100_complete.png" in paths
+    for i in range(4):
+        assert f"/project/dl/panelmission/101_{i}.png" in paths
+    assert "/project/dl/panelmission/101_complete.png" in paths
+    for i in range(9):
+        assert f"/project/dl/panelmission/102_{i}.png" in paths
+    assert "/project/dl/panelmission/102_complete.png" in paths
+    assert "/project/ui/image/JP/gacha_logo.png" in paths
+    assert "/project/ui/image/decoration/decoration/letter_danielstamp.png" in paths
+
+    png_count = 0
+    pm_count = 0
+    mdl_count = 0
     total_size = 0
     for vp, raw in entities:
-        assert raw[:8] == b"\x89PNG\r\n\x1a\n", f"{vp} invalid PNG signature"
-        w, h = struct.unpack_from(">II", raw, 16)
-        assert w >= 64 and h >= 64, f"{vp} too small: {w}x{h}"
+        suffix = Path(vp).suffix.lower()
+        if suffix == ".png":
+            assert raw[:8] == b"\x89PNG\r\n\x1a\n", f"{vp} invalid PNG signature"
+            w, h = struct.unpack_from(">II", raw, 16)
+            assert w >= 64 and h >= 64, f"{vp} too small: {w}x{h}"
+            png_count += 1
+        elif suffix == ".pm":
+            assert raw[:2] == b"\xfa\xfa", f"{vp} invalid PM/SK magic"
+            pm_count += 1
+        elif suffix == ".mdl":
+            assert raw[:4] == b"SMDL", f"{vp} invalid SMDL magic"
+            mdl_count += 1
+        else:
+            pytest.fail(f"Unexpected curated asset type: {vp}")
         total_size += len(raw)
 
-    assert total_size < 3 * 1024 * 1024, f"Curated assets too large: {total_size} bytes"
+    assert png_count == 190
+    assert pm_count == 77  # 11 bodies + 22 hands + 19 alt costumes + 25 furniture
+    assert mdl_count == 77
+    assert total_size < 12 * 1024 * 1024, f"Curated assets too large: {total_size} bytes"
 
 
 def test_append_entities_to_sxr_and_register_pkg_entries(tmp_path):
@@ -532,6 +612,7 @@ def test_append_entities_to_sxr_and_register_pkg_entries(tmp_path):
     assert max(assigned.values()) == 12 + len(curated) - 1
 
     raw_5 = dst_5.read_bytes()
+    assert len(raw_5) < 25 * 1024 * 1024, f"5-0109.sxr exceeds Cloudflare Pages 25 MiB limit: {len(raw_5)} bytes"
     to5, tl5 = read_u64_be(raw_5, 10), read_u32_be(raw_5, 18)
     ents5 = parse_trailer_full(decode_trailer(to5, tl5, raw_5[to5 : to5 + tl5]))
     assert ents5[0]["name"] == ""
@@ -570,4 +651,179 @@ def test_append_entities_to_sxr_and_register_pkg_entries(tmp_path):
     assert any(
         p == "/project/image/icon/shop/rm_default.png" and idx == 3 and eid == 999
         for p, idx, eid in _walk(pkg["entries"][0])
+    )
+
+
+@pytest.mark.parametrize("include_telemetry", [False, True])
+def test_furniture_bone_guards_match_real_client_entities_and_are_idempotent(include_telemetry):
+    """Ensure missing/static fallback furniture models cannot crash bone/parts lookups."""
+    bundle = SXR_DIR / "1-011b.sxr"
+    main_bundle = SXR_DIR / "main.sxr"
+    if not bundle.exists() or not main_bundle.exists():
+        pytest.skip(".cache/sxr/1-011b.sxr or main.sxr not present")
+
+    expected = {
+        "126": ("1", "if (sk3d.parent && sk3d.parentbone && sk3d.parentbone.parts)"),
+        "152": ("4", "if (!_b || !_b.parts) return {"),
+        "249": ("1", "if (sk3d && sk3d.motion && sk3d.motion.parts)"),
+        "256": ("1", "if (sk3d && sk3d.motion && sk3d.motion.parts)"),
+        "258": ("3", "if (_b && _b.parts)"),
+        "262": ("2", "if (_b && _b.parts)"),
+        "308": ("1", "if (sk3d.parent && sk3d.parentbone && sk3d.parentbone.parts)"),
+    }
+    for eid, (expected_count, expected_snippet) in expected.items():
+        original = _read_sxr_entity(bundle, eid)
+        patched, description = apply_debug_patch(eid, original, include_telemetry)
+        if eid == "262":
+            assert description == (
+                "Guarded 2 furniture bone/parts lookup(s) in 262.sk; "
+                "Clamped min raytest hitbox size (2) in 262.sk"
+            )
+        else:
+            assert description == f"Guarded {expected_count} furniture bone/parts lookup(s) in {eid}.sk"
+        assert patched != original
+        decoded = _decompile_sk(patched)
+        assert expected_snippet in decoded
+        if eid == "152":
+            assert "if (!bone || !bone.parts)" in decoded
+            assert "if (this.sk3d.parent) return {" in decoded
+        if eid in ("258", "262"):
+            assert "if (this.obj && this.obj.sk3d && this.obj.sk3d.motion && this.obj.sk3d.motion.parts)" in decoded
+        assert apply_debug_patch(eid, patched, include_telemetry) == (patched, None)
+
+    sk3d_orig = _read_sxr_entity(main_bundle, "SK3DObject.sk")
+    sk3d_patched, sk3d_desc = apply_debug_patch("SK3DObject.sk", sk3d_orig, include_telemetry)
+    assert sk3d_desc and "if (!bones) return null;" in _decompile_sk(sk3d_patched)
+    assert apply_debug_patch("SK3DObject.sk", sk3d_patched, include_telemetry) == (sk3d_patched, None)
+
+    # Verify unrelated entities sharing IDs in 0-0111.sxr are untouched
+    bundle_0 = SXR_DIR / "0-0111.sxr"
+    if bundle_0.exists():
+        for eid in ("152", "258", "262"):
+            raw0 = _read_sxr_entity(bundle_0, eid)
+            assert apply_debug_patch(eid, raw0, include_telemetry) == (raw0, None)
+
+
+@pytest.mark.parametrize("include_telemetry", [False, True])
+def test_furniture_hitbox_min_size_patch_and_idempotent(include_telemetry):
+    """Ensure small non-rug furniture hitboxes cover at least (0.5, 0.6, 0.5) and y in [0, 1.2]."""
+    bundle = SXR_DIR / "1-011b.sxr"
+    if not bundle.exists():
+        pytest.skip(".cache/sxr/1-011b.sxr not present")
+
+    original = _read_sxr_entity(bundle, "262")
+    patched, count = patch_furniture_hitbox_min_size(original)
+    assert count == 2
+    assert patched != original
+    assert patch_furniture_hitbox_min_size(patched) == (patched, 0)
+
+    decoded = _decompile_sk(patched)
+    assert "local _is_rug = this.furniture_setting && this.furniture_setting.isOverlaid();" in decoded
+    assert "local _hx = !_is_rug && _bnd.r < 0.5 ? 0.5 : _bnd.r;" in decoded or "local _hx = (!_is_rug && _bnd.r < 0.5) ? 0.5 : _bnd.r;" in decoded
+    assert "local _hy = !_is_rug && _bnd.s < 0.6 ? 0.6 : _bnd.s;" in decoded or "local _hy = (!_is_rug && _bnd.s < 0.6) ? 0.6 : _bnd.s;" in decoded
+    assert "local _hz = !_is_rug && _bnd.t < 0.5 ? 0.5 : _bnd.t;" in decoded or "local _hz = (!_is_rug && _bnd.t < 0.5) ? 0.5 : _bnd.t;" in decoded
+    assert "local pm = ::PrimitiveMeshes.createBox(_hx, _hy, _hz);" in decoded
+    assert "local _cy = !_is_rug && _bnd.s < 0.6 && _bnd.y < 0.6 ? 0.6 : _bnd.y;" in decoded or "local _cy = (!_is_rug && _bnd.s < 0.6 && _bnd.y < 0.6) ? 0.6 : _bnd.y;" in decoded
+    assert "Matrix.fromTranslate(_pos.x + _bnd.x, _pos.y + _cy, _pos.z + _bnd.z)" in decoded
+
+    # Combined apply_debug_patch must also be idempotent and leave unrelated 0-0111/262 untouched
+    both_patched, desc = apply_debug_patch("262", original, include_telemetry)
+    assert desc is not None
+    assert "Clamped min raytest hitbox size (2) in 262.sk" in desc
+    assert apply_debug_patch("262", both_patched, include_telemetry) == (both_patched, None)
+
+    bundle_0 = SXR_DIR / "0-0111.sxr"
+    if bundle_0.exists():
+        raw0 = _read_sxr_entity(bundle_0, "262")
+        assert patch_furniture_hitbox_min_size(raw0) == (raw0, 0)
+
+
+def test_furniture_pm_fallback_matches_filename_not_theme_folder():
+    """Verify creamycafe/theme folders never override furniture item keywords in SK3DObject.sk."""
+    import json
+    import re
+
+    source = """class SK3DObject {
+  function setSource(src) {
+    if (typeof(src) == SS_STRING) {
+      local r = ::getResource(src);
+      if (!r) throw Exception("source path not found : " <+ src);
+      src = r;
+    }
+  }
+  function findBone(name) {
+    if (typeof(name) == SS_INTEGER) {
+      return null;
+    }
+  }
+}
+"""
+    original = encode_sk(source)
+    patched, count = patch_missing_pm_fallback(original)
+    assert count == 2
+    assert patch_missing_pm_fallback(patched) == (patched, 0)
+
+    decoded = _decompile_sk(patched)
+    assert 'src.lastIndexOf("/")' in decoded
+    assert "local _rules = " in decoded
+
+    match = re.search(r"local _rules = (\[.*?\n\s*\]);", decoded, re.DOTALL)
+    assert match is not None
+    rules = json.loads(match.group(1))
+    all_keywords = {kw for _, kws in rules for kw in kws}
+    assert "cafe" not in all_keywords
+
+    def resolve_furniture_pm(src: str) -> str:
+        assert "/furniture/" in src
+        fb = "/res/goods/goods_1/flower.pm"
+        fn = src[src.rfind("/") + 1 :].lower()
+        for target_pm, keywords in rules:
+            for kw in keywords:
+                if kw in fn and not (kw == "pot" and "teapot" in fn):
+                    return target_pm
+        return fb
+
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/foliageplants_1.pm")
+        == "/res/goods/goods_1/flower.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/chair_1.pm")
+        == "/res/goods/mv/table_mv.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/sofa_1.pm")
+        == "/res/goods/mv/table_mv.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/table_1.pm")
+        == "/res/goods/mv/table_mv.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/garden_cafe/chair_2.pm")
+        == "/res/goods/mv/table_mv.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/bookshelf_1.pm")
+        == "/res/goods/mv/table_mv.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/lamp_1.pm")
+        == "/res/goods/goods_1/balloon.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/teapot_1.pm")
+        == "/res/goods/goods_1/wateringcan.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/rug_1.pm")
+        == "/res/goods/goods_1/book_diary.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/cake_1.pm")
+        == "/res/goods/goods_1/applepie_tray.pm"
+    )
+    assert (
+        resolve_furniture_pm("/res/furniture/creamycafe_old_pink/unknown_1.pm")
+        == "/res/goods/goods_1/flower.pm"
     )
