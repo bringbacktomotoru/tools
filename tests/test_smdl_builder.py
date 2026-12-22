@@ -237,18 +237,128 @@ def test_character_body_and_hands_round_trip(char_key: str):
 
 
 @pytest.mark.skipif(not (EXTRACTED_0 / "193.smdl").is_file(), reason="extracted face fixtures missing")
-def test_kitty_head_sits_behind_real_face_eyes():
-    spec = CHARACTER_SPECS["kitty"]
-    cx, cy, cz = spec.head_center
-    rx, ry, rz = spec.head_radii
-    # Measured default eye centers of kitty_face.mdl (193.smdl): (+0.40, 1.22, -0.47) & (-0.40, 1.22, -0.47)
-    for ex in (0.40, -0.40):
-        ey, ez = 1.22, -0.47
-        inside = 1.0 - ((ex - cx) / rx) ** 2 - ((ey - cy) / ry) ** 2
-        assert inside > 0.0
-        head_z_at_eye = cz - rz * math.sqrt(inside)
-        # Since -Z is front, head_z must be greater (further back) than eye_z
-        assert head_z_at_eye > ez + 0.015, f"head clips eye: head_z={head_z_at_eye:.3f} vs eye_z={ez:.3f}"
+def test_all_characters_eyes_flush_and_face_bone_locked():
+    from collections import defaultdict, deque
+    from tools.assets.smdl_builder import head_front_z
+
+    face_files = {
+        "kitty":    "193.smdl",
+        "mymelo":   "204.smdl",
+        "purin":    "208.smdl",
+        "cinnamon": "185.smdl",
+        "lala":     "197.smdl",
+        "kiki":     "191.smdl",
+        "mell":     "199.smdl",
+        "mello":    "201.smdl",
+        "pocha":    "206.smdl",
+        "keroppi":  "189.smdl",
+        "ribon":    "210.smdl",
+    }
+
+    def _tri_hit_xy(px: float, py: float, a, b, c) -> float | None:
+        ax, ay, az = a
+        bx, by, bz = b
+        cx, cy, cz = c
+        v0x, v0y = cx - ax, cy - ay
+        v1x, v1y = bx - ax, by - ay
+        v2x, v2y = px - ax, py - ay
+        denom = v0x * v1y - v1x * v0y
+        if abs(denom) < 1e-12:
+            return None
+        inv = 1.0 / denom
+        u = (v2x * v1y - v1x * v2y) * inv
+        v = (v0x * v2y - v2x * v0y) * inv
+        if u >= -1e-6 and v >= -1e-6 and (u + v) <= 1.0 + 1e-6:
+            return az + u * (cz - az) + v * (bz - az)
+        return None
+
+    def _eye_front_verts(mesh: SmdlMesh) -> list[tuple[float, float, float]]:
+        pos_key: dict[tuple[float, float, float], int] = {}
+        v2r: list[int] = []
+        for i, p in enumerate(mesh.positions):
+            k = (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+            pos_key.setdefault(k, i)
+            v2r.append(pos_key[k])
+        adj: dict[int, set[int]] = defaultdict(set)
+        for sub in mesh.submeshes:
+            for i in range(0, len(sub), 3):
+                a, b, c = v2r[sub[i]], v2r[sub[i + 1]], v2r[sub[i + 2]]
+                adj[a].update((b, c))
+                adj[b].update((a, c))
+                adj[c].update((a, b))
+        r2v: dict[int, list[int]] = defaultdict(list)
+        for i, r in enumerate(v2r):
+            r2v[r].append(i)
+        seen: set[int] = set()
+        out: list[tuple[float, float, float]] = []
+        for r in sorted(r2v):
+            if r in seen:
+                continue
+            q = deque([r])
+            seen.add(r)
+            vs: list[int] = []
+            while q:
+                u = q.popleft()
+                vs.extend(r2v[u])
+                for v in adj[u]:
+                    if v not in seen:
+                        seen.add(v)
+                        q.append(v)
+            mu = sum(mesh.uvs[i][0] for i in vs) / len(vs)
+            mv = sum(mesh.uvs[i][1] for i in vs) / len(vs)
+            if abs(mu - 0.09) < 0.04 and abs(mv - 0.06) < 0.04:
+                out.extend(mesh.positions[i] for i in vs if mesh.normals[i][2] < -0.5)
+        return out
+
+    face_idx = SCENE01_BONE_NAMES.index("face")
+    for char_key, fn in face_files.items():
+        face_mesh = parse_smdl((EXTRACTED_0 / fn).read_bytes())
+        # Face mesh must be 100% locked to the `face` bone so animation never separates eyes from head
+        assert face_mesh.bone_names == ["face"]
+        assert face_mesh.blend_weights is not None
+        for bw in face_mesh.blend_weights:
+            assert bw == (255, 0, 0, 0)
+
+        body = build_character_body(char_key)
+        assert body.blend_indices is not None and body.blend_weights is not None
+        # Every head/ear/bow/nose/whisker vertex (above the neck/collar; keroppi's collar bow sits on `body`)
+        non_face_head = [
+            p for p, bi, bw in zip(body.positions, body.blend_indices, body.blend_weights)
+            if p[1] > (0.92 if char_key == "keroppi" else 0.82)
+            and sum(w for idx, w in zip(bi, bw) if idx == face_idx) < 255
+        ]
+        assert non_face_head == [], f"{char_key} has {len(non_face_head)} head verts not 100% bound to face bone"
+
+        spec = CHARACTER_SPECS[char_key]
+        eye_pts = _eye_front_verts(face_mesh)
+        assert eye_pts, f"{char_key} missing active eye front vertices"
+
+        sub = body.submeshes[0]
+        head_tris = [
+            (body.positions[sub[i]], body.positions[sub[i + 1]], body.positions[sub[i + 2]])
+            for i in range(0, len(sub), 3)
+            if body.positions[sub[i]][1] > 0.72 and min(body.positions[sub[i]][2], body.positions[sub[i + 1]][2], body.positions[sub[i + 2]][2]) < 0.05
+        ]
+        gaps: list[float] = []
+        for ex, ey, ez in eye_pts:
+            best_z = None
+            for ta, tb, tc in head_tris:
+                hz = _tri_hit_xy(ex, ey, ta, tb, tc)
+                if hz is not None and (best_z is None or hz < best_z):
+                    best_z = hz
+            assert best_z is not None, f"{char_key} eye vertex ({ex:.3f},{ey:.3f}) misses head silhouette"
+            gaps.append(best_z - ez)
+
+        min_gap = min(gaps)
+        mean_gap = sum(gaps) / len(gaps)
+        assert min_gap >= 0.003, f"{char_key} eye clips head: min_gap={min_gap:.4f}"
+        assert mean_gap <= 0.020, f"{char_key} eye floats too far from head: mean_gap={mean_gap:.4f}"
+        if char_key != "keroppi":
+            for ex, ey, ez in eye_pts:
+                hz = head_front_z(spec, ex, ey)
+                assert hz is not None and hz > ez + 0.0015, (
+                    f"{char_key} analytic head clips eye at ({ex:.3f},{ey:.3f}): hz={hz} vs ez={ez:.4f}"
+                )
 
 
 def test_encode_pm_with_motiondata_and_bounds():

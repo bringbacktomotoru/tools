@@ -1134,20 +1134,20 @@ class CharaSpec:
     hand_radius: float = 0.092
 
 
-# Fitted from exact front-disc eye/cheek/mouth bounds (plus hidden tear/rim tuck)
+# Fitted tightly behind exact active eye front-disc curvature (plus hidden tear/back-rim tuck)
 # across all 11 real `_face.mdl` meshes in 0-0111.sxr.
 CHARACTER_SPECS: dict[str, CharaSpec] = {
-    "kitty":    CharaSpec("kitty",    (0.0, 1.200, 0.025), (0.715, 0.475, 0.545), head_super_exp=2.55, head_tilt_x=0.07),
-    "mymelo":   CharaSpec("mymelo",   (0.0, 1.185, 0.005), (0.670, 0.465, 0.565), head_super_exp=2.45, head_tilt_x=0.12),
-    "purin":    CharaSpec("purin",    (0.0, 1.220, 0.015), (0.740, 0.470, 0.565), head_super_exp=2.60, head_tilt_x=0.10),
-    "cinnamon": CharaSpec("cinnamon", (0.0, 1.200, 0.048), (0.765, 0.465, 0.540), head_super_exp=2.35, head_tilt_x=0.14, arm_radius=0.078, leg_radius=0.092, hand_radius=0.082),
-    "lala":     CharaSpec("lala",     (0.0, 1.020, 0.056), (0.545, 0.370, 0.380), head_super_exp=2.45, head_tilt_x=0.11, rig="kiki", torso_rx=(0.255, 0.275, 0.215), torso_rz=(0.220, 0.235, 0.185), arm_radius=0.068, leg_radius=0.078, hand_radius=0.072),
-    "kiki":     CharaSpec("kiki",     (0.0, 1.020, 0.056), (0.545, 0.370, 0.380), head_super_exp=2.45, head_tilt_x=0.11, rig="kiki", torso_rx=(0.255, 0.275, 0.215), torso_rz=(0.220, 0.235, 0.185), arm_radius=0.068, leg_radius=0.078, hand_radius=0.072),
-    "mell":     CharaSpec("mell",     (0.0, 1.220, 0.010), (0.720, 0.465, 0.545), head_super_exp=2.45, head_tilt_x=0.13),
-    "pocha":    CharaSpec("pocha",    (0.0, 1.145, 0.068), (0.720, 0.460, 0.545), head_super_exp=2.45, head_tilt_x=0.12),
+    "kitty":    CharaSpec("kitty",    (0.0, 1.200, 0.011), (0.715, 0.475, 0.545), head_super_exp=2.60, head_tilt_x=0.00),
+    "mymelo":   CharaSpec("mymelo",   (0.0, 1.185, 0.004), (0.670, 0.465, 0.565), head_super_exp=2.60, head_tilt_x=0.00),
+    "purin":    CharaSpec("purin",    (0.0, 1.220, 0.003), (0.740, 0.470, 0.580), head_super_exp=2.60, head_tilt_x=0.10),
+    "cinnamon": CharaSpec("cinnamon", (0.0, 1.200, 0.062), (0.765, 0.465, 0.540), head_super_exp=2.80, head_tilt_x=0.00, arm_radius=0.078, leg_radius=0.092, hand_radius=0.082),
+    "lala":     CharaSpec("lala",     (0.0, 1.020, 0.072), (0.555, 0.370, 0.385), head_super_exp=3.00, head_tilt_x=0.22, rig="kiki", torso_rx=(0.255, 0.275, 0.215), torso_rz=(0.220, 0.235, 0.185), arm_radius=0.068, leg_radius=0.078, hand_radius=0.072),
+    "kiki":     CharaSpec("kiki",     (0.0, 1.020, 0.072), (0.555, 0.370, 0.385), head_super_exp=3.00, head_tilt_x=0.22, rig="kiki", torso_rx=(0.255, 0.275, 0.215), torso_rz=(0.220, 0.235, 0.185), arm_radius=0.068, leg_radius=0.078, hand_radius=0.072),
+    "mell":     CharaSpec("mell",     (0.0, 1.220, 0.007), (0.720, 0.465, 0.545), head_super_exp=2.60, head_tilt_x=0.10),
+    "pocha":    CharaSpec("pocha",    (0.0, 1.145, 0.061), (0.720, 0.460, 0.545), head_super_exp=2.80, head_tilt_x=0.00),
     "keroppi":  CharaSpec("keroppi",  (0.0, 1.145, 0.015), (0.760, 0.435, 0.550), head_super_exp=2.70, head_tilt_x=0.00, arm_radius=0.078, leg_radius=0.094, hand_radius=0.084),
-    "mello":    CharaSpec("mello",    (0.0, 1.147, 0.010), (0.605, 0.455, 0.545), head_super_exp=2.50, head_tilt_x=0.12),
-    "ribon":    CharaSpec("ribon",    (0.0, 1.215, 0.010), (0.680, 0.465, 0.570), head_super_exp=2.50, head_tilt_x=0.10),
+    "mello":    CharaSpec("mello",    (0.0, 1.147, 0.005), (0.605, 0.455, 0.545), head_super_exp=2.80, head_tilt_x=0.05),
+    "ribon":    CharaSpec("ribon",    (0.0, 1.215, 0.004), (0.680, 0.465, 0.570), head_super_exp=3.00, head_tilt_x=0.00),
 }
 
 
@@ -1394,7 +1394,7 @@ def _add_character_features(mb: MeshBuilder, spec: CharaSpec) -> None:
 
         # Cute 3D golden-yellow oval nose centered between her eyes (kitty_face.mdl has NO nose!)
         nose_y = 1.135
-        nose_z = (head_front_z(spec, 0.0, nose_y) or (cz - rz)) - 0.014
+        nose_z = (head_front_z(spec, 0.0, nose_y) or (cz - rz)) - 0.010
         mb.add_ellipsoid(
             (0.0, nose_y, nose_z),
             (0.062, 0.043, 0.036),
@@ -1518,26 +1518,26 @@ def _add_character_features(mb: MeshBuilder, spec: CharaSpec) -> None:
         mb.add_tube(tail_pts, "leg_tail", lambda _p, _t: [(b_hip, 1.0)], segs=8, round_end=True)
 
     elif key == "keroppi":
-        # Twin iconic CRISP WHITE frog eye globes positioned right behind his real `_face.mdl` pupils!
+        # Twin iconic CRISP WHITE frog eye globes fitted tightly behind his real `_face.mdl` pupils!
         for side in (1.0, -1.0):
-            ex, ey, ez = side * 0.273, 1.635, -0.165
-            # Soft lime-green eyelid/socket cup wrapping the back & rim of each eye dome
+            ex, ey, ez = side * 0.265, 1.500, -0.220
+            # Soft lime-green eyelid/socket cup wrapping the full depth of his eye & hidden layers
             mb.add_ellipsoid(
-                (ex, ey - 0.008, ez + 0.065),
-                (0.262, 0.262, 0.275),
+                (ex, ey + 0.004, ez + 0.110),
+                (0.292, 0.415, 0.345),
                 _head_uv,
                 lambda _p: w_face,
-                rings=10,
-                segs=14,
+                rings=12,
+                segs=16,
             )
             # Crisp white frog sclera globe framing his big brown pupil cleanly
             mb.add_ellipsoid(
                 (ex, ey, ez),
-                (0.238, 0.242, 0.255),
+                (0.260, 0.360, 0.240),
                 _zone_uv_sphere("detail_tl"),
                 lambda _p: w_face,
-                rings=10,
-                segs=14,
+                rings=12,
+                segs=16,
             )
         # Cute plump cocoa-brown bow tie nestled neatly at his collar
         mb.add_bow((0.0, spec.torso_y[1] - 0.01, -spec.torso_rz[2] - 0.045), scale=0.88, zone="accessory", bone_idx=b_body, puffy=True)
@@ -1666,8 +1666,8 @@ def build_character_body(key: str) -> SmdlMesh:
         lambda _p: [(b_face, 1.0)],
         n_exp=spec.head_super_exp,
         tilt_x=spec.head_tilt_x,
-        rings=16,
-        segs=24,
+        rings=20,
+        segs=32,
     )
 
     # Rounded chibi torso (split cleanly into torso_front and torso_back UV zones)
